@@ -3299,6 +3299,26 @@ private fun DecadeMixDialog(
     onDismiss: () -> Unit,
     onSelect: (Int) -> Unit,
 ) {
+    // The dialog stays open while a decade is searched so it can show "Searching…" or a
+    // "No songs found" notice. Once a selected decade's search has started (notice shown)
+    // and then cleared, the mix is playing and the dialog should close.
+    var awaitingMix by remember { mutableStateOf(false) }
+    var searchStarted by remember { mutableStateOf(false) }
+    LaunchedEffect(awaitingMix, notice) {
+        if (!awaitingMix) return@LaunchedEffect
+        if (notice != null) {
+            searchStarted = true
+        } else if (searchStarted) {
+            awaitingMix = false
+            searchStarted = false
+            onDismiss()
+        }
+    }
+    val selectDecade: (Int) -> Unit = { decade ->
+        awaitingMix = true
+        searchStarted = false
+        onSelect(decade)
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         BoxWithConstraints(
             Modifier
@@ -3332,7 +3352,7 @@ private fun DecadeMixDialog(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onSelect(decade) }
+                                    .clickable { selectDecade(decade) }
                                     .background(PhoebeUi.elevatedFill)
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
