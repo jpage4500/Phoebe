@@ -4553,31 +4553,7 @@ class CatalogRepository(
                         database.catalogQueries.selectTrackById(lookupId).awaitAsOneOrNull()
                             ?.takeUnless { row -> row.id.isInactiveLocalFolderCatalogId(activeFolderIds) }
                     }?.let { row ->
-                        put(
-                            id,
-                            Track(
-                                id = row.id,
-                                title = row.title,
-                                artist = row.artist,
-                                album = row.album,
-                                durationMs = row.durationMs,
-                                streamUrl = row.streamUrl,
-                                downloadUrl = row.downloadUrl,
-                                thumbUrl = row.thumbUrl,
-                                localArtworkUri = row.localArtworkUri,
-                                localUri = row.localUri,
-                                year = row.year?.toInt(),
-                                genre = row.genre,
-                                mood = row.mood,
-                                style = row.style,
-                                filepath = row.filepath,
-                                audioCodec = row.audioCodec,
-                                bitrateKbps = row.bitrateKbps?.toInt(),
-                                dateAddedMs = row.dateAddedMs,
-                                rating = row.rating?.toFloat(),
-                                parentAlbumId = row.parentAlbumId,
-                            ),
-                        )
+                        put(id, row.toTrack().copy(localUri = row.localUri))
                     }
                 }
             }
@@ -9040,28 +9016,7 @@ class CatalogRepository(
             .filterNot { row -> row.id.isInactiveLocalFolderCatalogId(activeLocalFolderIds) }
         yield()
         val tracksById: Map<String, Track> = trackRows.associate { row ->
-                row.id to Track(
-                    id = row.id,
-                    title = row.title,
-                    artist = row.artist,
-                    album = row.album,
-                    durationMs = row.durationMs,
-                    streamUrl = row.streamUrl,
-                    downloadUrl = row.downloadUrl,
-                    thumbUrl = row.thumbUrl,
-                    localArtworkUri = row.localArtworkUri,
-                    localUri = row.localUri.orDownloadedLocalUri(row.id),
-                    year = row.year?.toInt(),
-                    genre = row.genre,
-                    mood = row.mood,
-                    style = row.style,
-                    filepath = row.filepath,
-                    audioCodec = row.audioCodec,
-                    bitrateKbps = row.bitrateKbps?.toInt(),
-                    dateAddedMs = row.dateAddedMs,
-                    rating = row.rating?.toFloat(),
-                    parentAlbumId = row.parentAlbumId,
-                )
+                row.id to row.toTrack()
             }
         yield()
         val tracksByParent: Map<String, List<Track>> = database.catalogQueries.selectTrackParents()
