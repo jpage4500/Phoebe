@@ -21,6 +21,7 @@ import com.phoebe.app.domain.JellyfinSyncMode
 import com.phoebe.app.domain.JellyfinLibraryPageKind
 import com.phoebe.app.domain.LibraryColumnVisibility
 import com.phoebe.app.domain.LibrarySortBy
+import com.phoebe.app.feature.library.LibraryFilterTab
 import com.phoebe.app.domain.LibraryTab
 import com.phoebe.app.domain.LyricsLoadState
 import com.phoebe.app.domain.MediaProviderType
@@ -61,6 +62,7 @@ import com.phoebe.app.domain.isEmbyFamily
 import com.phoebe.app.domain.isFromLocalFolder
 import com.phoebe.app.domain.isMusicAssistant
 import com.phoebe.app.domain.isNavidrome
+import com.phoebe.app.domain.supportsLibrarySyncMode
 import com.phoebe.app.domain.isPlex
 import com.phoebe.app.domain.isPlexLibraryTrack
 import com.phoebe.app.domain.playlistEntryKey
@@ -1800,11 +1802,20 @@ class AppState(
             warmPlaylistTracksInBackground()
             val currentSession = session.value
             if (currentSession.isPlex() || currentSession.isEmbyFamily() || currentSession.isNavidrome()) {
-                syncRemotePlayHistory(
-                    showMessage = false,
-                    recentOnly = backgroundIfCached,
-                    warmAfterSync = !backgroundIfCached,
-                )
+                val inFlightHistorySync = playHistorySyncJob?.takeIf { it.isActive }
+                if (backgroundIfCached && inFlightHistorySync != null) {
+                    // Launch already started a play-history sync; wait for it rather than running a second copy alongside it.
+                    inFlightHistorySync.join()
+                } else {
+                    // A manual refresh shows its own progress, so replace any background sync still running.
+                    inFlightHistorySync?.cancel()
+                    syncRemotePlayHistory(
+                        showMessage = false,
+                        recentOnly = backgroundIfCached,
+                        warmAfterSync = !backgroundIfCached,
+                        reportProgress = !backgroundIfCached,
+                    )
+                }
             } else {
                 syncRemotePlayHistoryInBackground()
             }
@@ -1863,6 +1874,24 @@ class AppState(
         }
         requestNavigation(AppNavigationRequest.PlaylistDetail(playlist.id))
         syncLikedSongsInBackground()
+    }
+
+    /**
+     * Switches Quick/Full sync while signed in (Navidrome, Jellyfin, Emby). Full starts a full sync
+     * right away; Quick takes effect on the next refresh, which goes back to paged loading.
+     */
+    fun setLibrarySyncMode(mode: JellyfinSyncMode) = scope.launch {
+        val current = session.value ?: return@launch
+        if (!current.supportsLibrarySyncMode() || current.jellyfinSyncMode == mode) return@launch
+        dependencies.sessionRepository.setSyncMode(mode)
+        if (mode == JellyfinSyncMode.Full) {
+            cancelLightweightRemoteSync()
+            // Switching to Full is also the way to rebuild everything, so don't reuse cached albums.
+            dependencies.catalogSyncService.forgetSavedSyncState(session.value)
+            refreshCatalogSuspended(catalogMessage = "Full sync complete.")
+        } else {
+            mutableMessage.value = "Quick sync is on. The next refresh loads your library a page at a time."
+        }
     }
 
     fun refreshCatalog() = scope.launch {
@@ -2019,6 +2048,7 @@ class AppState(
         showMessage: Boolean,
         recentOnly: Boolean,
         warmAfterSync: Boolean = true,
+        reportProgress: Boolean = false,
     ): Any? {
         return runCatching {
             val currentSession = session.value
@@ -2030,6 +2060,7 @@ class AppState(
                 session = currentSession,
                 catalog = catalog.value,
                 recentOnly = recentOnly,
+                reportProgress = reportProgress,
             )
             if (warmAfterSync && currentSession.isPlex() && recentOnly) {
                 launchKnownPlexPlayCountRefresh(currentSession)
@@ -3700,12 +3731,12 @@ class AppState(
         }
     }
 
-    fun setLibrarySortBy(sortBy: LibrarySortBy) = scope.launch {
-        dependencies.libraryPreferencesService.setSortBy(sortBy)
+    fun setLibrarySortBy(tab: LibraryFilterTab, sortBy: LibrarySortBy) = scope.launch {
+        dependencies.libraryPreferencesService.setSortBy(tab.name, sortBy)
     }
 
-    fun setLibrarySortAscending(ascending: Boolean) = scope.launch {
-        dependencies.libraryPreferencesService.setAscending(ascending)
+    fun setLibrarySortAscending(tab: LibraryFilterTab, ascending: Boolean) = scope.launch {
+        dependencies.libraryPreferencesService.setAscending(tab.name, ascending)
     }
 
     fun setLibraryColumns(columns: LibraryColumnVisibility) {
@@ -3735,8 +3766,8 @@ class AppState(
         dependencies.libraryPreferencesService.setArtistGridItemSize(sizeDp)
     }
 
-    fun setLibraryViewMode(viewMode: String) = scope.launch {
-        dependencies.libraryPreferencesService.setViewMode(viewMode)
+    fun setLibraryViewMode(tab: LibraryFilterTab, viewMode: String) = scope.launch {
+        dependencies.libraryPreferencesService.setViewMode(tab.name, viewMode)
     }
 
     fun refreshInternetRadio() = scope.launch {

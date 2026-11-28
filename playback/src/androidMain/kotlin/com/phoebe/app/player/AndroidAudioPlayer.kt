@@ -1692,7 +1692,12 @@ class AndroidAudioPlayer(
             retryCurrentStream(generation)
             return
         }
-        if (replayWithFailoverUri(generation, failure.streamUri ?: currentStreamUri())) {
+        if (replayWithFailoverUri(
+                generation,
+                failure.streamUri ?: currentStreamUri(),
+                retrySameUriIfServerAnswers = failure.kind == PlaybackFailureKind.Unreachable,
+            )
+        ) {
             retryCount = 0
             return
         }

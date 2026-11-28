@@ -11,6 +11,7 @@ import com.phoebe.app.domain.StreamingPolicySettings
 import com.phoebe.app.domain.Track
 import com.phoebe.app.domain.isLocalMediaPlayback
 import com.phoebe.app.platform.PhoebeLog
+import com.phoebe.app.platform.currentNetworkIdentity
 import com.phoebe.app.platform.currentTimeMs
 import kotlin.math.pow
 import kotlinx.coroutines.CancellationException
@@ -28,6 +29,18 @@ internal const val PlaybackReadyBufferedAheadMs = 500L
 internal const val PlaybackStartupTimeoutMs = 9_000L
 internal const val PlaybackStartupTimeoutLocalMs = 4_000L
 internal const val PlaybackStartupTimeoutRemoteMs = 9_000L
+/**
+ * LAN stream while a VPN is active. Tailscale can carry the LAN route through its tunnel, and
+ * after the phone idles that tunnel can take ~10s to pass traffic again, so the LAN fail-fast
+ * window would give up on a server that is about to answer.
+ */
+internal const val PlaybackStartupTimeoutVpnLocalMs = 12_000L
+/** How often to check whether an unreachable music server has come back. */
+internal const val ServerRecoveryProbeIntervalMs = 10_000L
+/** Per-check budget for that probe. */
+internal const val ServerRecoveryProbeDeadlineMs = 4_000L
+/** Stop probing (and skipping streamed songs) after this long; the next song just tries again. */
+internal const val ServerRecoveryMaxDurationMs = 30 * 60_000L
 /** Initial back-to-back races; sustained reconnect keeps the same short gap. */
 internal const val ColdOriginResolveAttempts = 3
 internal const val ColdOriginResolveRetryDelayMs = 500L
@@ -67,6 +80,8 @@ abstract class SimpleAudioPlayer(
     private var failoverGeneration = -1
     private var originRediscoveryGeneration = -1
     private var originRetryGeneration = -1
+    /** [playGeneration] that already re-opened the same stream after the server answered a probe. */
+    private var sameUriRetryGeneration = -1
     /** Origin the stream currently open on the platform player was built from. */
     private var openPlaybackOrigin: String? = null
     /**
@@ -78,6 +93,13 @@ abstract class SimpleAudioPlayer(
     private var stickyPlaybackOrigin: String? = null
     /** Set once the "playing only downloaded songs" notice was shown for the current queue. */
     private var offlineSkipNoticeShown = false
+    /**
+     * Set when an unreachable server made playback fall back to downloaded songs. While set,
+     * advancing skips streamed songs instead of waiting out a startup timeout on each one; a
+     * background probe clears it once the server answers again.
+     */
+    private var serverUnreachable = false
+    private var serverRecoveryJob: Job? = null
     private var crossfadeDurationMs = 0L
     private var crossfadeRequestKey: String? = null
     private var manualSeekCrossfadeSuppression: ManualSeekCrossfadeSuppression? = null
@@ -665,12 +687,14 @@ abstract class SimpleAudioPlayer(
                 if (!allowCrossfade || !crossfadeToIndex(state.currentIndex)) play(state.queue, state.currentIndex)
             }
             RepeatMode.All -> {
-                val target = if (state.currentIndex >= state.queue.lastIndex) 0 else state.currentIndex + 1
+                val next = if (state.currentIndex >= state.queue.lastIndex) 0 else state.currentIndex + 1
+                val target = skipStreamedWhileServerUnreachable(state, next)
                 if (!allowCrossfade || !crossfadeToIndex(target)) play(state.queue, target)
             }
             RepeatMode.Off -> {
-                val target = state.currentIndex + 1
-                if (target <= state.queue.lastIndex) {
+                val next = state.currentIndex + 1
+                if (next <= state.queue.lastIndex) {
+                    val target = skipStreamedWhileServerUnreachable(state, next)
                     if (!allowCrossfade || !crossfadeToIndex(target)) play(state.queue, target)
                 } else {
                     playWhenReady = false
@@ -974,6 +998,9 @@ abstract class SimpleAudioPlayer(
         if (!isPlayRequestCurrent(generation)) return
         stopPlaybackStartupWatchdog()
         val current = mutableState.value
+        if (serverUnreachable && current.currentTrack?.isLocalMediaPlayback() == false) {
+            clearServerUnreachable()
+        }
         val readyUri = current.currentTrack?.let { track ->
             StreamingPlaybackPolicyHolder.resolvePlaybackUri(track).ifBlank { track.streamUrl }
         }
@@ -1042,8 +1069,54 @@ abstract class SimpleAudioPlayer(
             offlineSkipNoticeShown = true
             surfacePlaybackNotice(generation, "Can't reach the music server. Playing only downloaded songs.")
         }
+        markServerUnreachable()
         play(state.queue, target)
         return true
+    }
+
+    private fun markServerUnreachable() {
+        // Without a resolver nothing could ever probe the server back, so the mode would stick.
+        val resolver = PlaybackOriginResolverHolder.resolver ?: return
+        serverUnreachable = true
+        if (serverRecoveryJob?.isActive == true) return
+        serverRecoveryJob = scope.launch {
+            val startedAtMs = currentTimeMs()
+            while (serverUnreachable) {
+                delay(ServerRecoveryProbeIntervalMs)
+                if (!serverUnreachable) break
+                if (currentTimeMs() - startedAtMs >= ServerRecoveryMaxDurationMs) {
+                    PhoebeLog.d("AudioPlayer") { "server recovery probe gave up; streamed songs will be tried again" }
+                    serverUnreachable = false
+                    break
+                }
+                val origin = runCatching { resolver.resolveOrigin(ServerRecoveryProbeDeadlineMs) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                if (origin != null && serverUnreachable) {
+                    PhoebeLog.d("AudioPlayer") { "music server reachable again; streaming resumes" }
+                    serverUnreachable = false
+                    surfacePlaybackNotice(message = "Music server is back. Streamed songs will play again.")
+                }
+            }
+        }
+    }
+
+    private fun clearServerUnreachable() {
+        serverUnreachable = false
+        serverRecoveryJob?.cancel()
+        serverRecoveryJob = null
+    }
+
+    /**
+     * While the server is known to be unreachable, moving on lands on the next downloaded song
+     * rather than a streamed one that would only stall and then skip anyway.
+     */
+    private fun skipStreamedWhileServerUnreachable(state: PlayerState, target: Int): Int {
+        if (!serverUnreachable) return target
+        val track = state.queue.getOrNull(target) ?: return target
+        if (track.isLocalMediaPlayback()) return target
+        return nextDownloadedQueueIndex(state.queue, state.currentIndex, state.repeat) ?: target
     }
 
     protected fun markPlaybackFailed(
@@ -1292,7 +1365,7 @@ abstract class SimpleAudioPlayer(
         val track = mutableState.value.currentTrack
         val streamUri = track?.localUri?.takeIf { it.isNotBlank() }
             ?: track?.streamUrl?.takeIf { it.isNotBlank() }
-        if (replayWithFailoverUri(generation, streamUri)) return
+        if (replayWithFailoverUri(generation, streamUri, retrySameUriIfServerAnswers = true)) return
         publishPlaybackFailure(
             PlaybackFailureClassifier.fromMessage("Playback took too long to start.", streamUri),
             generation,
@@ -1322,11 +1395,21 @@ abstract class SimpleAudioPlayer(
         )
     }
 
-    protected fun replayWithFailoverUri(generation: Int, failedUri: String?): Boolean {
+    /**
+     * [retrySameUriIfServerAnswers]: the attempt stalled or could not connect, rather than being
+     * rejected. If a fresh probe then reaches the server, the stall was transient (a VPN tunnel
+     * waking up, a Wi-Fi hiccup), so re-open the same stream once instead of giving up just
+     * because a single-address server has no other URL to try.
+     */
+    protected fun replayWithFailoverUri(
+        generation: Int,
+        failedUri: String?,
+        retrySameUriIfServerAnswers: Boolean = false,
+    ): Boolean {
         if (!isPlayRequestCurrent(generation) || !playWhenReady) return false
         forgetFailedPlaybackOrigin(failedUri)
         val next = nextPlaybackFailoverUri(generation, failedUri)
-            ?: return resolveNewOriginAndRetry(generation, failedUri)
+            ?: return resolveNewOriginAndRetry(generation, failedUri, retrySameUriIfServerAnswers)
         val trackId = mutableState.value.currentTrack?.id
         if (!failedUri.isNullOrBlank() && failedUri.isPlexUniversalTranscodeUrl() && !trackId.isNullOrBlank()) {
             StreamingPlaybackPolicyHolder.preferDirectStreamFor(trackId)
@@ -1342,7 +1425,11 @@ abstract class SimpleAudioPlayer(
      *
      * Returns true when a retry is in flight, so the caller defers surfacing an error.
      */
-    private fun resolveNewOriginAndRetry(generation: Int, failedUri: String?): Boolean {
+    private fun resolveNewOriginAndRetry(
+        generation: Int,
+        failedUri: String?,
+        retrySameUriIfServerAnswers: Boolean = false,
+    ): Boolean {
         val resolver = PlaybackOriginResolverHolder.resolver ?: return false
         val track = mutableState.value.currentTrack ?: return false
         if (!track.localUri.isNullOrBlank()) return false
@@ -1360,9 +1447,15 @@ abstract class SimpleAudioPlayer(
                 ?.takeIf { it.isNotBlank() }
             if (!isPlayRequestCurrent(generation) || !playWhenReady) return@launch
             val current = mutableState.value.currentTrack ?: return@launch
-            val next = origin
+            val resolvedUri = origin
                 ?.let { StreamingPlaybackPolicyHolder.resolvePlaybackUri(current.boundToLivePlaybackOrigin(it)) }
-                ?.takeIf { it.isNotBlank() && it !in triedPlaybackUris }
+                ?.takeIf { it.isNotBlank() }
+            val next = resolvedUri?.takeIf { it !in triedPlaybackUris }
+                ?: resolvedUri?.takeIf { retrySameUriIfServerAnswers && sameUriRetryGeneration != generation }
+                    ?.also {
+                        sameUriRetryGeneration = generation
+                        PhoebeLog.d("AudioPlayer") { "server answered after a stalled start; retrying the same stream" }
+                    }
             if (next == null) {
                 if (!rediscoverOriginsAndRetry(generation, failedUri)) {
                     publishPlaybackFailure(
@@ -1649,7 +1742,7 @@ abstract class SimpleAudioPlayer(
                 StreamingPlaybackPolicyHolder.resolvePlaybackUri(it).ifBlank { it.streamUrl }
             }.orEmpty()
             return if (uri.isNotBlank() && isLocalOnlyPlaybackOrigin(uri)) {
-                PlaybackStartupTimeoutLocalMs
+                if (currentNetworkIdentity().isVpn) PlaybackStartupTimeoutVpnLocalMs else PlaybackStartupTimeoutLocalMs
             } else {
                 PlaybackStartupTimeoutRemoteMs
             }
@@ -1666,8 +1759,11 @@ abstract class SimpleAudioPlayer(
         if (remaining > duration) return
         val target = when (current.repeat) {
             RepeatMode.One -> current.currentIndex
-            RepeatMode.All -> if (current.currentIndex >= current.queue.lastIndex) 0 else current.currentIndex + 1
-            RepeatMode.Off -> current.currentIndex + 1
+            RepeatMode.All -> skipStreamedWhileServerUnreachable(
+                current,
+                if (current.currentIndex >= current.queue.lastIndex) 0 else current.currentIndex + 1,
+            )
+            RepeatMode.Off -> skipStreamedWhileServerUnreachable(current, current.currentIndex + 1)
         }
         if (target in current.queue.indices) {
             crossfadeToIndex(target)
@@ -1723,8 +1819,12 @@ abstract class SimpleAudioPlayer(
     private fun gaplessTargetIndex(current: PlayerState): Int? =
         when (current.repeat) {
             RepeatMode.One -> current.currentIndex
-            RepeatMode.All -> if (current.currentIndex >= current.queue.lastIndex) 0 else current.currentIndex + 1
+            RepeatMode.All -> skipStreamedWhileServerUnreachable(
+                current,
+                if (current.currentIndex >= current.queue.lastIndex) 0 else current.currentIndex + 1,
+            )
             RepeatMode.Off -> (current.currentIndex + 1).takeIf { it <= current.queue.lastIndex }
+                ?.let { skipStreamedWhileServerUnreachable(current, it) }
         }
 
     protected fun commitPreparedGapless(generation: Int): Boolean {

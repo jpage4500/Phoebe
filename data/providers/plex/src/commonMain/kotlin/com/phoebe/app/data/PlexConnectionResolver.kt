@@ -747,7 +747,10 @@ class PlexConnectionResolver(
         demote: Boolean = demoteLocalOrigins(),
     ): Long {
         if (isLocalOnlyServerOrigin(base)) {
-            return minOf(LocalProbeTimeoutMs, remoteTimeoutMs.coerceAtLeast(MinProbeTimeoutMs))
+            // A VPN carrying the LAN route (Tailscale subnet router) turns a LAN hop into a
+            // tunnel hop, which can take a couple of seconds to answer after the phone idles.
+            val localCap = if (mutableIdentity.value.isVpn) VpnLocalProbeTimeoutMs else LocalProbeTimeoutMs
+            return minOf(localCap, remoteTimeoutMs.coerceAtLeast(MinProbeTimeoutMs))
         }
         if (isPlexRelayOrigin(base, server)) {
             // TLS to a rotating plex.direct relay is the slowest hop, so it gets the largest
@@ -777,6 +780,8 @@ class PlexConnectionResolver(
 
     companion object {
         const val LocalProbeTimeoutMs = 700L
+        /** LAN probe while a VPN is active: the LAN address may be routed through the tunnel. */
+        const val VpnLocalProbeTimeoutMs = 2_000L
         /** Closed public `:32400` plex.direct hosts. Do not use the relay TLS budget. */
         const val DirectRemoteProbeTimeoutMs = 2_000L
         /**

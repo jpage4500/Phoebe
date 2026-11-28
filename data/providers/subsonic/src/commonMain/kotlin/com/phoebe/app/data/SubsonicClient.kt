@@ -39,6 +39,30 @@ data class SubsonicSongPlayStat(
     val lastPlayedMs: Long?,
 )
 
+/** An album's play count and last-played time as the album list reports them. */
+data class SubsonicAlbumPlayState(
+    val albumId: String,
+    val playCount: Long,
+    val played: String,
+)
+
+data class SubsonicPlayHistoryStats(
+    /** Albums in the "frequent" and "recent" lists; zero means the server has no play history. */
+    val listedAlbums: Int,
+    /** Song stats from the albums that were fetched this time. */
+    val stats: List<SubsonicSongPlayStat>,
+    /** Play state of each album fetched this time. Save these once [stats] are imported. */
+    val fetchedAlbumStates: List<SubsonicAlbumPlayState>,
+)
+
+data class SubsonicFullCatalog(
+    val snapshot: CatalogSnapshot,
+    /** Fingerprint of every album in the library, keyed by album id; see [SubsonicClient.buildFullCatalog]. */
+    val albumFingerprints: Map<String, String>,
+    /** Albums whose cached tracks were reused instead of fetched. */
+    val reusedAlbumIds: Set<String>,
+)
+
 @SingleIn(AppScope::class)
 @Inject
 class SubsonicClient(
@@ -73,23 +97,52 @@ class SubsonicClient(
         username: String,
         password: String,
         onProgress: suspend (message: String, loadedAlbums: Int, totalAlbums: Int) -> Unit = { _, _, _ -> },
-    ): CatalogSnapshot {
+    ): CatalogSnapshot = buildFullCatalog(server, library, username, password, onProgress = onProgress).snapshot
+
+    /**
+     * The whole library, with one getAlbum call per album for its tracks.
+     *
+     * Each album gets a fingerprint from what the album list reports (title, artist, song count,
+     * duration, dates, genre, cover art). For each album, [reusableAlbumTracks] is asked with that
+     * fingerprint; when it returns tracks, they are used instead of fetching the album again.
+     * Stars, ratings and play counts are left out of the fingerprint: they don't change an
+     * album's track list, and stars are refreshed from getStarred2 on every sync.
+     */
+    suspend fun buildFullCatalog(
+        server: PlexServer,
+        library: MusicLibrary,
+        username: String,
+        password: String,
+        reusableAlbumTracks: (albumId: String, fingerprint: String, songCount: Int?) -> List<Track>? = { _, _, _ -> null },
+        onProgress: suspend (message: String, loadedAlbums: Int, totalAlbums: Int) -> Unit = { _, _, _ -> },
+    ): SubsonicFullCatalog {
         onProgress("Loading Subsonic artists…", 0, 0)
         val artistsFromEndpoint = artists(server, library, username, password)
         onProgress("Loading Subsonic albums…", 0, 0)
-        val albums = albums(server, library, username, password)
+        val albumDtos = albumDtos(server, username, password)
+        val albums = albumDtos.map { it.toAlbum(server.uri, username, password) }
         onProgress("Loading starred items…", 0, albums.size)
         val starred = starred(server, username, password)
         val albumsById = albums.associateBy { it.id }
-        onProgress("Indexing Subsonic songs…", 0, albums.size)
-        val tracksByAlbum = albumTracksParallel(
+        val albumFingerprints = albumDtos.associate { it.id to it.contentFingerprint() }
+        val reusedTracks = albumDtos.mapNotNull { dto ->
+            reusableAlbumTracks(dto.id, albumFingerprints.getValue(dto.id), dto.songCount)?.let { dto.id to it }
+        }.toMap()
+        val albumsToFetch = albums.filter { it.id !in reusedTracks }
+        onProgress("Indexing Subsonic songs…", 0, albumsToFetch.size)
+        val fetchedTracks = albumTracksParallel(
             server = server,
-            albums = albums,
+            albums = albumsToFetch,
             username = username,
             password = password,
             albumsById = albumsById,
         ) { loaded, total ->
             onProgress("Indexing Subsonic songs…", loaded, total)
+        }
+        // Library order, as before, so album track maps read the same either way.
+        val tracksByAlbum = LinkedHashMap<String, List<Track>>(albums.size)
+        albums.forEach { album ->
+            (reusedTracks[album.id] ?: fetchedTracks[album.id])?.let { tracksByAlbum[album.id] = it }
         }
         val albumsWithArtwork = enrichAlbumsFromTracks(albums, tracksByAlbum)
             .map { album -> if (album.id.removePrefix("navidrome:") in starred.albumIds) album.copy(favorite = true) else album }
@@ -101,12 +154,30 @@ class SubsonicClient(
         )
         val likedTracks = starred.tracks
         val playlists = playlists(server, username, password).withLikedSongs(likedTracks)
-        return CatalogSnapshot(
+        val snapshot = CatalogSnapshot(
             artists = artists,
             albums = albumsWithArtwork,
             playlists = playlists,
             tracksByParent = tracksByAlbum.withLikedSongs(likedTracks),
         )
+        return SubsonicFullCatalog(
+            snapshot = snapshot,
+            albumFingerprints = albumFingerprints,
+            reusedAlbumIds = reusedTracks.keys,
+        )
+    }
+
+    /**
+     * A cheap "has the library changed?" signal from getScanStatus: the last scan time plus the
+     * scanned file and folder counts. Null when the server doesn't report a last scan time
+     * (plain Subsonic doesn't; Navidrome does) or a scan is running right now.
+     */
+    suspend fun libraryScanFingerprint(server: PlexServer, username: String, password: String): String? {
+        val status = request<SubsonicScanStatusRoot>(server.uri, username, password, "getScanStatus")
+            .response.scanStatus ?: return null
+        if (status.scanning == true) return null
+        val lastScan = status.lastScan?.takeIf { it.isNotBlank() } ?: return null
+        return "lastScan=$lastScan;count=${status.count ?: ""};folders=${status.folderCount ?: ""}"
     }
 
     suspend fun quickCatalog(server: PlexServer, username: String, password: String): CatalogSnapshot {
@@ -212,39 +283,71 @@ class SubsonicClient(
         return response.response.song?.toTrack(server.uri, username, password)
     }
 
-    suspend fun albumListByType(
+    private suspend fun albumListByType(
         server: PlexServer,
         username: String,
         password: String,
         type: String,
         size: Int = SubsonicPlayHistoryAlbumListSize,
-    ): List<Album> {
+    ): List<SubsonicAlbumDto> {
         val response = request<SubsonicAlbumListRoot>(server.uri, username, password, "getAlbumList2") {
             parameter("type", type)
             parameter("size", size.coerceIn(1, SubsonicPageSize))
             parameter("offset", 0)
         }
-        return response.response.albumList2?.album.orEmpty().map { it.toAlbum(server.uri, username, password) }
+        return response.response.albumList2?.album.orEmpty()
     }
 
+    /**
+     * Song play stats from the most played and most recently played albums.
+     *
+     * The album lists report each album's play count and last-played time, so an album whose
+     * values match [knownAlbumStates] is skipped: its songs haven't been played since the last
+     * sync. Albums the server reports neither value for are always fetched.
+     */
     suspend fun playHistoryStats(
         server: PlexServer,
         username: String,
         password: String,
+        knownAlbumStates: Map<String, SubsonicAlbumPlayState> = emptyMap(),
         maxAlbumsPerList: Int = SubsonicPlayHistoryAlbumListSize,
-    ): List<SubsonicSongPlayStat> {
-        val albums = (
+        parallelism: Int = 8,
+        onProgress: suspend (loaded: Int, total: Int) -> Unit = { _, _ -> },
+    ): SubsonicPlayHistoryStats {
+        val listed = (
             albumListByType(server, username, password, "frequent", maxAlbumsPerList) +
                 albumListByType(server, username, password, "recent", maxAlbumsPerList)
             ).distinctBy { it.id }
-        if (albums.isEmpty()) return emptyList()
-        val statsBySongId = LinkedHashMap<String, SubsonicSongPlayStat>()
-        for (album in albums) {
-            val id = album.id.removePrefix("navidrome:")
-            val response = request<SubsonicAlbumRoot>(server.uri, username, password, "getAlbum") {
-                parameter("id", id)
+        val changed = listed.filter { dto ->
+            val state = dto.playState() ?: return@filter true
+            knownAlbumStates[dto.id] != state
+        }
+        val result = SubsonicPlayHistoryStats(
+            listedAlbums = listed.size,
+            stats = emptyList(),
+            fetchedAlbumStates = changed.mapNotNull { it.playState() },
+        )
+        if (changed.isEmpty()) return result
+        val albums = changed.map { it.toAlbum(server.uri, username, password) }
+        // Fetched in parallel chunks: one at a time this was ~1.5s per album through Octo (~90s for 60).
+        // Chunk results keep album order, so the merge below is unchanged.
+        val songsByAlbum = ArrayList<Pair<Album, List<SubsonicSongDto>>>(albums.size)
+        onProgress(0, albums.size)
+        coroutineScope {
+            albums.chunked(parallelism.coerceAtLeast(1)).forEach { chunk ->
+                chunk.map { album ->
+                    async {
+                        val response = request<SubsonicAlbumRoot>(server.uri, username, password, "getAlbum") {
+                            parameter("id", album.id.removePrefix("navidrome:"))
+                        }
+                        album to response.response.album?.song.orEmpty()
+                    }
+                }.awaitAll().let(songsByAlbum::addAll)
+                onProgress(songsByAlbum.size, albums.size)
             }
-            val songs = response.response.album?.song.orEmpty()
+        }
+        val statsBySongId = LinkedHashMap<String, SubsonicSongPlayStat>()
+        for ((album, songs) in songsByAlbum) {
             for (song in songs) {
                 val playCount = song.playCount?.toLong()?.coerceAtLeast(0L) ?: 0L
                 val lastPlayedMs = song.played?.parseSubsonicTimestampMillis()
@@ -263,7 +366,7 @@ class SubsonicClient(
                 )
             }
         }
-        return statsBySongId.values.toList()
+        return result.copy(stats = statsBySongId.values.toList())
     }
 
     suspend fun artists(server: PlexServer, library: MusicLibrary, username: String, password: String): List<Artist> {
@@ -282,8 +385,11 @@ class SubsonicClient(
             }
     }
 
-    suspend fun albums(server: PlexServer, library: MusicLibrary, username: String, password: String): List<Album> {
-        val albums = mutableListOf<Album>()
+    suspend fun albums(server: PlexServer, library: MusicLibrary, username: String, password: String): List<Album> =
+        albumDtos(server, username, password).map { it.toAlbum(server.uri, username, password) }
+
+    private suspend fun albumDtos(server: PlexServer, username: String, password: String): List<SubsonicAlbumDto> {
+        val albums = mutableListOf<SubsonicAlbumDto>()
         var offset = 0
         while (true) {
             val response = request<SubsonicAlbumListRoot>(server.uri, username, password, "getAlbumList2") {
@@ -293,7 +399,7 @@ class SubsonicClient(
             }
             val page = response.response.albumList2?.album.orEmpty()
             if (page.isEmpty()) break
-            albums += page.map { it.toAlbum(server.uri, username, password) }
+            albums += page
             if (page.size < SubsonicPageSize) break
             offset += page.size
         }
@@ -667,7 +773,13 @@ class SubsonicClient(
             block()
         }.body<T>().also { root ->
             val carrier = root as? SubsonicStatusCarrier
-            if (carrier?.statusForCheck == "failed") error(subsonicFailureMessage(method, carrier.errorForCheck))
+            if (carrier?.statusForCheck == "failed") {
+                val failure = carrier.errorForCheck
+                val message = subsonicFailureMessage(method, failure)
+                // Code 70 is "data not found"; only getPlaylist is translated so callers can drop the dead row.
+                if (failure?.code == SubsonicNotFoundCode && method == "getPlaylist") throw RemotePlaylistNotFoundException(message)
+                error(message)
+            }
         }
     }
 
@@ -721,6 +833,9 @@ private interface SubsonicStatusCarrier {
     val errorForCheck: SubsonicErrorDto?
 }
 
+/** Subsonic "The requested data was not found." */
+private const val SubsonicNotFoundCode = 70
+
 /** Subsonic API error codes: http://www.subsonic.org/pages/api.jsp (error codes table). */
 private fun subsonicFailureMessage(method: String, error: SubsonicErrorDto?): String = when (error?.code) {
     40 -> "Wrong username or password."
@@ -762,8 +877,17 @@ private data class SubsonicSongRoot(@SerialName("subsonic-response") val respons
 @Serializable
 private data class SubsonicPlaylistsRoot(@SerialName("subsonic-response") val response: SubsonicResponse = SubsonicResponse())
 
+/**
+ * Carries status so a failed getPlaylist (e.g. code 70 for an expired Octo radio station) throws
+ * instead of decoding as an empty playlist.
+ */
 @Serializable
-private data class SubsonicPlaylistRoot(@SerialName("subsonic-response") val response: SubsonicResponse = SubsonicResponse())
+private data class SubsonicPlaylistRoot(
+    @SerialName("subsonic-response") val response: SubsonicResponse = SubsonicResponse(),
+) : SubsonicStatusCarrier {
+    override val statusForCheck: String? get() = response.status
+    override val errorForCheck: SubsonicErrorDto? get() = response.error
+}
 
 @Serializable
 private data class SubsonicSimilarSongsRoot(@SerialName("subsonic-response") val response: SubsonicResponse = SubsonicResponse())
@@ -841,7 +965,19 @@ private data class SubsonicResponse(
     val internetRadioStations: SubsonicInternetRadioStations? = null,
     val artistInfo2: SubsonicArtistInfo2Dto? = null,
     val topSongs: SubsonicSongs? = null,
+    val scanStatus: SubsonicScanStatusDto? = null,
 )
+
+@Serializable
+private data class SubsonicScanStatusDto(
+    val scanning: Boolean? = null,
+    val count: Long? = null,
+    val folderCount: Long? = null,
+    val lastScan: String? = null,
+)
+
+@Serializable
+private data class SubsonicScanStatusRoot(@SerialName("subsonic-response") val response: SubsonicResponse = SubsonicResponse())
 
 @Serializable
 private data class SubsonicSearchResult3(
@@ -1047,6 +1183,31 @@ private fun List<Playlist>.withLikedSongs(tracks: List<Track>): List<Playlist> {
 private fun Map<String, List<Track>>.withLikedSongs(tracks: List<Track>): Map<String, List<Track>> {
     val next = this - LIKED_SONGS_PLAYLIST_BARE_ID
     return if (tracks.isEmpty()) next else next + (LIKED_SONGS_PLAYLIST_BARE_ID to tracks)
+}
+
+/** What the album list says about an album's contents; a change means its tracks need fetching again. */
+private fun SubsonicAlbumDto.contentFingerprint(): String =
+    listOf(
+        name,
+        artist.orEmpty(),
+        artistId.orEmpty(),
+        songCount?.toString().orEmpty(),
+        duration?.toString().orEmpty(),
+        created.orEmpty(),
+        year?.toString().orEmpty(),
+        genre.orEmpty(),
+        genres.orEmpty().joinToString(",") { it.name.orEmpty() },
+        coverArt.orEmpty(),
+    ).joinToString("|")
+
+/** Null when the server reports neither a play count nor a last-played time for the album. */
+private fun SubsonicAlbumDto.playState(): SubsonicAlbumPlayState? {
+    if (playCount == null && played == null) return null
+    return SubsonicAlbumPlayState(
+        albumId = id,
+        playCount = playCount?.toLong() ?: 0L,
+        played = played.orEmpty(),
+    )
 }
 
 private fun SubsonicAlbumDto.toAlbum(baseUrl: String, username: String, password: String): Album =

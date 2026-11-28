@@ -137,6 +137,7 @@ import kotlinx.serialization.Serializable
 import kotlin.concurrent.Volatile
 import kotlin.random.Random
 
+private const val PlayHistorySyncMessage = "Syncing play history…"
 private const val DownloadChunkSize = 64 * 1024
 private const val DownloadProgressByteInterval = 2 * 1024 * 1024L
 private const val DownloadProgressStep = 0.05f
@@ -241,6 +242,7 @@ class CatalogRepository(
     private val databaseWriteGate: DatabaseWriteGate,
 ) {
     private val json = PhoebeDataJson
+    private val remoteSyncState = RemoteSyncStateStore(database)
     private val mutableCatalog = MutableStateFlow(CatalogSnapshot())
 
     // Flips once the startup disk restore has published whatever it found (or found nothing),
@@ -624,6 +626,36 @@ class CatalogRepository(
     }
 
     /** Clears in-flight sync UI when a refresh job is cancelled (e.g. sign-out or superseded refresh). */
+    /** Shows the play-history step of a manual refresh, which runs after the catalog itself is done. */
+    fun reportPlayHistorySyncProgress(loadedAlbums: Int, totalAlbums: Int) {
+        publishCatalogSyncState(
+            CatalogSyncState(
+                phase = CatalogSyncPhase.LoadingSongs,
+                message = PlayHistorySyncMessage,
+                detail = "$loadedAlbums of $totalAlbums albums",
+                loadedAlbums = mutableCatalog.value.albums.size,
+                loadedTracks = mutableCatalog.value.tracksByParent.values.sumOf { it.size },
+                progress = loadedAlbums.toFloat() / totalAlbums.coerceAtLeast(1),
+                blocking = false,
+            ),
+            force = loadedAlbums == 0 || loadedAlbums >= totalAlbums,
+        )
+    }
+
+    fun finishPlayHistorySyncProgress() {
+        if (mutableCatalogSyncState.value.message != PlayHistorySyncMessage) return
+        publishCatalogSyncState(
+            CatalogSyncState(
+                phase = CatalogSyncPhase.Complete,
+                message = "Library refreshed.",
+                loadedAlbums = mutableCatalog.value.albums.size,
+                loadedTracks = mutableCatalog.value.tracksByParent.values.sumOf { it.size },
+                progress = 1f,
+            ),
+            force = true,
+        )
+    }
+
     fun clearActiveSyncProgress() {
         if (mutableCatalogSyncState.value.isActive) {
             publishCatalogSyncState(CatalogSyncState(), force = true)
@@ -1041,6 +1073,23 @@ class CatalogRepository(
                 popCatalogRefreshing()
             }
         }
+    }
+
+    /**
+     * Whether a launch refresh for [session] may be replaced by the lightweight sync when the
+     * server reports no library change: the cached catalog must already hold this provider's
+     * albums, and no local folders may be enabled (those are rescanned by the full refresh).
+     */
+    fun canSkipUnchangedRemoteRefresh(session: PlexSession): Boolean {
+        if (mediaSourcesRepository.state.value.localFolders.any { it.enabled }) return false
+        val prefix = "${session.providerType.catalogPrefix}:"
+        return mutableCatalog.value.albums.any { it.id.startsWith(prefix) }
+    }
+
+    /** Makes the next full Subsonic sync fetch every album again. */
+    suspend fun forgetAlbumFingerprints(session: PlexSession?) {
+        val serverId = session?.selectedServer?.id ?: return
+        remoteSyncState.clearScope(RemoteSyncStateStore.albumScope(session.providerType.catalogPrefix, serverId))
     }
 
     suspend fun syncLightweightRemoteState(session: PlexSession?) {
@@ -1496,6 +1545,7 @@ class CatalogRepository(
                         var merged = CatalogSnapshot().copy(downloads = previous.downloads)
                         var incrementalPersist = false
                         var libraryShellPublished = false
+                        var fullSyncAlbumFingerprints: Pair<String, Map<String, String>>? = null
 
                         suspend fun publishNavidromeProgress(
                             raw: CatalogSnapshot,
@@ -1513,7 +1563,7 @@ class CatalogRepository(
                                 downloads = previous.downloads,
                                 artists = newMerged.artists.ifEmpty { currentMerged.artists },
                                 albums = newMerged.albums.ifEmpty { currentMerged.albums },
-                                playlists = mergeDistinctPlaylists(currentMerged.playlists, newMerged.playlists),
+                                playlists = mergeDistinctPlaylists(currentMerged.playlists, newMerged.playlists, remotePrefix),
                                 tracksByParent = mergeTrackParents(
                                     currentMerged.tracksByParent,
                                     newMerged.tracksByParent,
@@ -1618,14 +1668,36 @@ class CatalogRepository(
                                     delay(SyncProgressUpdateIntervalMs)
                                 }
                             }
-                            val remoteRaw = subsonicClient.buildCatalog(
+                            // Albums whose fingerprint and song count still match the last full sync
+                            // reuse their cached tracks instead of one getAlbum call each.
+                            val albumScope = RemoteSyncStateStore.albumScope(remotePrefix, server.id)
+                            val savedAlbumFingerprints = remoteSyncState.values(albumScope)
+                            val cachedTracks = if (savedAlbumFingerprints.isEmpty()) {
+                                emptyMap()
+                            } else {
+                                tracksToPreserveDuringRefresh(previous)
+                            }
+                            val build = subsonicClient.buildFullCatalog(
                                 server = server,
                                 library = library,
                                 username = username,
                                 password = password,
+                                reusableAlbumTracks = { albumId, fingerprint, songCount ->
+                                    cachedTracks["$remotePrefix:$albumId"]?.takeIf { cached ->
+                                        savedAlbumFingerprints[albumId] == fingerprint &&
+                                            songCount != null && songCount > 0 && cached.size == songCount
+                                    }
+                                },
                             ) { _, loadedAlbums, totalAlbums ->
                                 indexedAlbumPages = loadedAlbums
                                 totalAlbumPages = totalAlbums
+                            }
+                            val remoteRaw = build.snapshot
+                            fullSyncAlbumFingerprints = albumScope to build.albumFingerprints
+                            PhoebeLog.d("CatalogRepository") {
+                                "Subsonic full sync → albums=${build.albumFingerprints.size} " +
+                                    "reused=${build.reusedAlbumIds.size} " +
+                                    "fetched=${build.albumFingerprints.size - build.reusedAlbumIds.size}"
                             }
                             progressJob.cancel()
                             if (totalAlbumPages > 0) {
@@ -1660,6 +1732,11 @@ class CatalogRepository(
                             }
                         }
                         scheduleDeferredLocalCatalogMerge(localDeferred)
+                        fullSyncAlbumFingerprints?.let { (scope, fingerprints) ->
+                            // Saved only once the sync got this far. If the tracks don't reach the
+                            // database, the song-count check above fetches those albums again.
+                            remoteSyncState.replaceScope(scope, fingerprints)
+                        }
                         publishCatalogSyncState(
                             CatalogSyncState(
                                 phase = CatalogSyncPhase.Complete,
@@ -1770,7 +1847,7 @@ class CatalogRepository(
                                 downloads = previous.downloads,
                                 artists = newMerged.artists.ifEmpty { currentMerged.artists },
                                 albums = newMerged.albums.ifEmpty { currentMerged.albums },
-                                playlists = mergeDistinctPlaylists(currentMerged.playlists, newMerged.playlists),
+                                playlists = mergeDistinctPlaylists(currentMerged.playlists, newMerged.playlists, remotePrefix),
                                 tracksByParent = mergeTrackParents(
                                     currentMerged.tracksByParent,
                                     newMerged.tracksByParent,
@@ -2855,15 +2932,23 @@ class CatalogRepository(
             acc + (parentId to mergeTrackLists(acc[parentId].orEmpty(), tracks))
         }
 
+    /**
+     * A non-empty [incoming] list is the server's full playlist list, so it replaces every
+     * [providerPrefix] playlist in [existing]: ones the server deleted (e.g. expired Octo radio
+     * stations) drop out, and the rest pick up fresh titles, counts and art. Playlists from other
+     * sources (local, smart) are kept. An empty [incoming] (e.g. getPlaylists failed) keeps [existing].
+     */
     private fun mergeDistinctPlaylists(
         existing: List<Playlist>,
         incoming: List<Playlist>,
-    ): List<Playlist> =
-        when {
-            incoming.isEmpty() -> existing
-            existing.isEmpty() -> incoming.distinctBy { it.id }
-            else -> (existing + incoming).distinctBy { it.id }
-        }
+        providerPrefix: String,
+    ): List<Playlist> {
+        if (incoming.isEmpty()) return existing
+        val fresh = incoming.distinctBy { it.id }
+        val freshIds = fresh.mapTo(HashSet()) { it.id }
+        val others = existing.filterNot { it.id in freshIds || it.id.startsWith("$providerPrefix:") }
+        return fresh + others
+    }
 
     private fun CatalogSnapshot.withPlaylistUserStateFrom(source: CatalogSnapshot): CatalogSnapshot {
         if (playlists.isEmpty()) return this
@@ -3385,7 +3470,16 @@ class CatalogRepository(
                 val adapter = providerRegistry.adapterFor(session)
                 if (adapter != null && !session.isEmbyFamily()) {
                     val existingTracks = mutableCatalog.value.tracksByParent[playlist.id].orEmpty()
-                    val tracks = adapter.playlistTracks(session, playlist.copy(id = playlist.id.removePrefix("$providerPrefix:")))
+                    val fetched = try {
+                        adapter.playlistTracks(session, playlist.copy(id = playlist.id.removePrefix("$providerPrefix:")))
+                    } catch (gone: RemotePlaylistNotFoundException) {
+                        // Expired server playlist (e.g. an Octo radio station): drop the dead row so it
+                        // stops showing as an empty playlist until the next full catalog refresh.
+                        PhoebeLog.d("CatalogRepository") { "playlist '${playlist.title}' is gone on the server: ${gone.message}" }
+                        deletePlaylistLocally(playlist.id)
+                        throw RemotePlaylistNotFoundException("“${playlist.title}” is no longer on the server.")
+                    }
+                    val tracks = fetched
                         .map { it.withProviderPrefix(providerPrefix) }
                         .let { preserveTrackDateAdded(existingTracks, it) }
                         .let { preservePrependedPlaylistAdditions(playlist.id, it) }
@@ -4459,31 +4553,7 @@ class CatalogRepository(
                         database.catalogQueries.selectTrackById(lookupId).awaitAsOneOrNull()
                             ?.takeUnless { row -> row.id.isInactiveLocalFolderCatalogId(activeFolderIds) }
                     }?.let { row ->
-                        put(
-                            id,
-                            Track(
-                                id = row.id,
-                                title = row.title,
-                                artist = row.artist,
-                                album = row.album,
-                                durationMs = row.durationMs,
-                                streamUrl = row.streamUrl,
-                                downloadUrl = row.downloadUrl,
-                                thumbUrl = row.thumbUrl,
-                                localArtworkUri = row.localArtworkUri,
-                                localUri = row.localUri,
-                                year = row.year?.toInt(),
-                                genre = row.genre,
-                                mood = row.mood,
-                                style = row.style,
-                                filepath = row.filepath,
-                                audioCodec = row.audioCodec,
-                                bitrateKbps = row.bitrateKbps?.toInt(),
-                                dateAddedMs = row.dateAddedMs,
-                                rating = row.rating?.toFloat(),
-                                parentAlbumId = row.parentAlbumId,
-                            ),
-                        )
+                        put(id, row.toTrack().copy(localUri = row.localUri))
                     }
                 }
             }
@@ -5177,6 +5247,7 @@ class CatalogRepository(
             if (existing.size != playlistMeta.trackCount) {
                 runCatching { refetchPlaylistTracksFromPlex(session, playlistMeta, showRefreshing = false) }
                     .onFailure { error ->
+                        if (error is RemotePlaylistNotFoundException) throw error
                         PhoebeLog.d("CatalogRepository") {
                             "playlist refresh failed for '${playlistMeta.title}': ${error.message}"
                         }
@@ -5193,6 +5264,7 @@ class CatalogRepository(
                 if (cached.size != playlistMeta.trackCount) {
                     runCatching { refetchPlaylistTracksFromPlex(session, playlistMeta, showRefreshing = false) }
                         .onFailure { error ->
+                            if (error is RemotePlaylistNotFoundException) throw error
                             PhoebeLog.d("CatalogRepository") {
                                 "playlist database refresh failed for '${playlistMeta.title}': ${error.message}"
                             }
@@ -8035,6 +8107,7 @@ class CatalogRepository(
             replayGainTrackPeak = replayGainTrackPeak?.toFloat(),
             replayGainAlbumGainDb = replayGainAlbumGainDb?.toFloat(),
             replayGainAlbumPeak = replayGainAlbumPeak?.toFloat(),
+            isExternal = isExternal != 0L,
         )
 
     private fun warmLikelyClickedContent(session: PlexSession?, snapshot: CatalogSnapshot) {
@@ -8202,6 +8275,7 @@ class CatalogRepository(
                         replayGainTrackPeak = track.replayGainTrackPeak?.toDouble(),
                         replayGainAlbumGainDb = track.replayGainAlbumGainDb?.toDouble(),
                         replayGainAlbumPeak = track.replayGainAlbumPeak?.toDouble(),
+                        isExternal = if (track.isExternal) 1L else 0L,
                     )
                     syncedTrackIdsDuringRefresh.add(track.id)
                 }
@@ -8505,6 +8579,7 @@ class CatalogRepository(
                     replayGainTrackPeak = track.replayGainTrackPeak?.toDouble(),
                     replayGainAlbumGainDb = track.replayGainAlbumGainDb?.toDouble(),
                     replayGainAlbumPeak = track.replayGainAlbumPeak?.toDouble(),
+                    isExternal = if (track.isExternal) 1L else 0L,
                 )
             }
             database.catalogQueries.deleteTrackParents(playlistId)
@@ -8573,6 +8648,7 @@ class CatalogRepository(
                     replayGainTrackPeak = track.replayGainTrackPeak?.toDouble(),
                     replayGainAlbumGainDb = track.replayGainAlbumGainDb?.toDouble(),
                     replayGainAlbumPeak = track.replayGainAlbumPeak?.toDouble(),
+                    isExternal = if (track.isExternal) 1L else 0L,
                 )
             }
             tracksByParent.forEach { (parentId, tracks) ->
@@ -8679,6 +8755,7 @@ class CatalogRepository(
             replayGainTrackPeak = track.replayGainTrackPeak?.toDouble(),
             replayGainAlbumGainDb = track.replayGainAlbumGainDb?.toDouble(),
             replayGainAlbumPeak = track.replayGainAlbumPeak?.toDouble(),
+            isExternal = if (track.isExternal) 1L else 0L,
         )
     }
 
@@ -8798,6 +8875,7 @@ class CatalogRepository(
                     replayGainTrackPeak = track.replayGainTrackPeak?.toDouble(),
                     replayGainAlbumGainDb = track.replayGainAlbumGainDb?.toDouble(),
                     replayGainAlbumPeak = track.replayGainAlbumPeak?.toDouble(),
+                    isExternal = if (track.isExternal) 1L else 0L,
                 )
             }
             snapshot.tracksByParent.forEach { (parentId, tracks) ->
@@ -8938,28 +9016,7 @@ class CatalogRepository(
             .filterNot { row -> row.id.isInactiveLocalFolderCatalogId(activeLocalFolderIds) }
         yield()
         val tracksById: Map<String, Track> = trackRows.associate { row ->
-                row.id to Track(
-                    id = row.id,
-                    title = row.title,
-                    artist = row.artist,
-                    album = row.album,
-                    durationMs = row.durationMs,
-                    streamUrl = row.streamUrl,
-                    downloadUrl = row.downloadUrl,
-                    thumbUrl = row.thumbUrl,
-                    localArtworkUri = row.localArtworkUri,
-                    localUri = row.localUri.orDownloadedLocalUri(row.id),
-                    year = row.year?.toInt(),
-                    genre = row.genre,
-                    mood = row.mood,
-                    style = row.style,
-                    filepath = row.filepath,
-                    audioCodec = row.audioCodec,
-                    bitrateKbps = row.bitrateKbps?.toInt(),
-                    dateAddedMs = row.dateAddedMs,
-                    rating = row.rating?.toFloat(),
-                    parentAlbumId = row.parentAlbumId,
-                )
+                row.id to row.toTrack()
             }
         yield()
         val tracksByParent: Map<String, List<Track>> = database.catalogQueries.selectTrackParents()
