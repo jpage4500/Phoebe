@@ -281,6 +281,7 @@ private fun androidNetworkIdentity(
         fingerprint = networkFingerprint(transport, if (validated) material else "$material/unvalidated"),
         metering = metering,
         localIpv4Prefixes = prefixes,
+        isVpn = vpn,
     )
 }
 

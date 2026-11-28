@@ -52,6 +52,12 @@ data class NetworkIdentity(
      * treat empty as "on the server LAN".
      */
     val localIpv4Prefixes: List<String> = emptyList(),
+    /**
+     * A VPN (Tailscale, WireGuard app) is active. Its routes can carry LAN addresses too, so
+     * a `192.168.x.x` server may sit behind a tunnel that needs seconds to wake up.
+     * Only Android reports this today; other platforms leave it false.
+     */
+    val isVpn: Boolean = false,
 ) {
     val demotesLocalOrigins: Boolean
         get() = transport == NetworkTransport.Cellular ||
