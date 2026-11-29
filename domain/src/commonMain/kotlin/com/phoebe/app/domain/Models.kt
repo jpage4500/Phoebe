@@ -270,6 +270,12 @@ data class Playlist(
     /** User rating normalized to 0..5 stars. Plex stores this as 0..10. */
     val rating: Float? = null,
     val favorite: Boolean = false,
+    /**
+     * When the server last changed this playlist (Subsonic `changed`), if the provider reports it.
+     * A sync fetches a cached playlist's songs again when this differs from the time saved with
+     * them, since a chart playlist can swap every song while its count stays the same.
+     */
+    val changedAt: String? = null,
 ) {
     fun isSmartPlaylist(): Boolean = id.startsWith(SmartPlaylist.IdPrefix)
 }
