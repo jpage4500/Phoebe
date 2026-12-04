@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the macOS DMG for a fork release on this Mac and attaches it to that GitHub
-# release. Use it when the Fork Release workflow's macOS job fails, which mostly happens
-# because GitHub has no macOS runner free.
+# release. The Fork Release workflow skips macOS on merge runs (GitHub often has no macOS
+# runner free), so use this to add the DMG to a merge's release.
 #
 # It builds what CI would have built: the release's own commit, rebranded by rebrand.sh,
 # with the same version name and version code. It builds in a temporary git worktree, so
