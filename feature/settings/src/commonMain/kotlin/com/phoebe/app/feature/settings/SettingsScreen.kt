@@ -2528,7 +2528,7 @@ private fun normalizedBottomTabs(tabs: List<MobileBottomTab>): List<MobileBottom
 @Composable
 private fun SettingsSwitchRow(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     checked: Boolean,
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
@@ -2542,7 +2542,9 @@ private fun SettingsSwitchRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, color = if (enabled) PhoebeUi.primaryText else PhoebeUi.mutedText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = if (enabled) PhoebeUi.secondaryText else PhoebeUi.mutedText, fontSize = 12.sp)
+            if (subtitle != null) {
+                Text(subtitle, color = if (enabled) PhoebeUi.secondaryText else PhoebeUi.mutedText, fontSize = 12.sp)
+            }
         }
         Switch(
             checked = checked,
@@ -3156,8 +3158,6 @@ private fun AboutSettingsCard(
             onInstallUpdate = onInstallUpdate,
         )
         Spacer(Modifier.height(8.dp))
-        DebugLoggingRow()
-        Spacer(Modifier.height(8.dp))
         AboutLinkRow(
             title = "Project on GitHub",
             subtitle = "Source code, releases, and issues",
@@ -3173,10 +3173,15 @@ private fun AboutSettingsCard(
         )
         Spacer(Modifier.height(if (compact) 12.dp else 14.dp))
         ImageCreditsSection()
+        Spacer(Modifier.height(8.dp))
+        DebugLoggingRow()
     }
 }
 
-/** Lets a release build write its logs to logcat. Debug builds always do, so it shows as on. */
+/**
+ * Lets a release build write its logs to logcat (nothing leaves the device). Debug builds always
+ * do, so it shows as on and can't be turned off.
+ */
 @Composable
 private fun DebugLoggingRow() {
     val scope = rememberCoroutineScope()
@@ -3184,11 +3189,7 @@ private fun DebugLoggingRow() {
     val alwaysOn = isDebugBuild()
     SettingsSwitchRow(
         title = "Debug logging",
-        subtitle = if (alwaysOn) {
-            "Always on in debug builds"
-        } else {
-            "Write diagnostic logs to the device log (adb logcat). Nothing leaves the device."
-        },
+        subtitle = null,
         checked = alwaysOn || enabled,
         enabled = !alwaysOn,
         onCheckedChange = { value -> scope.launch { DebugLogging.setEnabled(value) } },
