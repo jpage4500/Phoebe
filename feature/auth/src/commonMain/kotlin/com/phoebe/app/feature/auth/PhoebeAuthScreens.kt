@@ -135,6 +135,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.composed
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -315,9 +319,23 @@ fun SignInWelcomeScreen(
                         lineHeight = 17.sp,
                     )
                 }
-                AuthTextField(providerUrl, { providerUrl = it }, "Server URL")
-                AuthTextField(providerUser, { providerUser = it }, if (provider == MediaProviderType.MusicAssistant) "Username or token" else "Username")
-                AuthTextField(providerPassword, { providerPassword = it }, if (provider == MediaProviderType.MusicAssistant) "Password or token" else "Password", isPassword = true)
+                val userFocus = remember { FocusRequester() }
+                val passwordFocus = remember { FocusRequester() }
+                AuthTextField(providerUrl, { providerUrl = it }, "Server URL", nextFocus = userFocus)
+                AuthTextField(
+                    providerUser,
+                    { providerUser = it },
+                    if (provider == MediaProviderType.MusicAssistant) "Username or token" else "Username",
+                    focusRequester = userFocus,
+                    nextFocus = passwordFocus,
+                )
+                AuthTextField(
+                    providerPassword,
+                    { providerPassword = it },
+                    if (provider == MediaProviderType.MusicAssistant) "Password or token" else "Password",
+                    isPassword = true,
+                    focusRequester = passwordFocus,
+                )
                 if (provider == MediaProviderType.Navidrome) {
                     SyncModeButtons(
                         providerName = MediaProviderType.Navidrome.providerButtonLabel(),
@@ -345,15 +363,17 @@ fun SignInWelcomeScreen(
                     .widthIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AuthTextField(jellyfinUrl, { jellyfinUrl = it }, JellyfinServerUrlPlaceholder)
+                val userFocus = remember { FocusRequester() }
+                val passwordFocus = remember { FocusRequester() }
+                AuthTextField(jellyfinUrl, { jellyfinUrl = it }, JellyfinServerUrlPlaceholder, nextFocus = userFocus)
                 JellyfinServerDiscoveryControls(
                     servers = jellyfinServers,
                     loading = jellyfinDiscoveryLoading,
                     onDiscover = onDiscoverJellyfinServers,
                     onSelect = { jellyfinUrl = it.uri },
                 )
-                AuthTextField(jellyfinUser, { jellyfinUser = it }, "Username")
-                AuthTextField(jellyfinPassword, { jellyfinPassword = it }, "Password", isPassword = true)
+                AuthTextField(jellyfinUser, { jellyfinUser = it }, "Username", focusRequester = userFocus, nextFocus = passwordFocus)
+                AuthTextField(jellyfinPassword, { jellyfinPassword = it }, "Password", isPassword = true, focusRequester = passwordFocus)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         onClick = { onStartJellyfinQuickConnect(jellyfinUrl) },
@@ -876,6 +896,8 @@ private fun ServerConnectPage(
     onFinishJellyfinQuickConnect: () -> Unit,
 ) {
     var syncMode by remember(provider) { mutableStateOf(JellyfinSyncMode.Quick) }
+    val userFocus = remember { FocusRequester() }
+    val passwordFocus = remember { FocusRequester() }
     val isJellyfin = provider == MediaProviderType.Jellyfin
     val isMusicAssistant = provider == MediaProviderType.MusicAssistant
     val canSignIn = when (provider) {
@@ -891,8 +913,23 @@ private fun ServerConnectPage(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             DetailBackButton(onBack = onBack, modifier = Modifier.semantics { contentDescription = "Back" })
+            Text(
+                "Connect to ${provider.tileName()}",
+                color = PhoebeUi.primaryText,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
         Column(
             Modifier
@@ -904,15 +941,7 @@ private fun ServerConnectPage(
         ) {
             Column(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
                 ProviderLogoBadge(painter = provider.logoPainter(), icon = null, tint = provider.brandColor(), size = 56.dp)
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "Connect to ${provider.tileName()}",
-                    color = PhoebeUi.primaryText,
-                    fontSize = 26.sp,
-                    lineHeight = 31.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(14.dp))
                 Text(
                     provider.connectDescription(),
                     color = PhoebeUi.secondaryText,
@@ -944,6 +973,7 @@ private fun ServerConnectPage(
                     provider.serverUrlPlaceholder(),
                     keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
                     height = 50.dp,
+                    nextFocus = userFocus,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -965,11 +995,11 @@ private fun ServerConnectPage(
 
                 Spacer(Modifier.height(16.dp))
                 AuthFieldLabel(if (isMusicAssistant) "Username or token" else "Username")
-                AuthTextField(username, onUsername, "", height = 50.dp)
+                AuthTextField(username, onUsername, "", height = 50.dp, focusRequester = userFocus, nextFocus = passwordFocus)
 
                 Spacer(Modifier.height(16.dp))
                 AuthFieldLabel(if (isMusicAssistant) "Password or token" else "Password")
-                AuthTextField(password, onPassword, "", isPassword = true, height = 50.dp)
+                AuthTextField(password, onPassword, "", isPassword = true, height = 50.dp, focusRequester = passwordFocus)
 
                 if (provider == MediaProviderType.Navidrome) {
                     Spacer(Modifier.height(16.dp))
@@ -1373,7 +1403,12 @@ private fun AuthTextField(
     isPassword: Boolean = false,
     keyboardType: androidx.compose.ui.text.input.KeyboardType = androidx.compose.ui.text.input.KeyboardType.Text,
     height: Dp = 44.dp,
+    focusRequester: FocusRequester? = null,
+    // The field the keyboard's Next key moves to; null makes the key Done, which hides the keyboard.
+    nextFocus: FocusRequester? = null,
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -1384,8 +1419,17 @@ private fun AuthTextField(
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
             keyboardType = if (isPassword) androidx.compose.ui.text.input.KeyboardType.Password else keyboardType,
             autoCorrectEnabled = false,
+            imeAction = if (nextFocus != null) androidx.compose.ui.text.input.ImeAction.Next else androidx.compose.ui.text.input.ImeAction.Done,
+        ),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+            onNext = { nextFocus?.requestFocus() },
+            onDone = {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+            },
         ),
         modifier = modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .fillMaxWidth()
             .height(height)
             .clip(RoundedCornerShape(10.dp))

@@ -151,6 +151,8 @@ actual fun isDesktopPlatform(): Boolean = false
 
 actual fun isIosPlatform(): Boolean = false
 
+actual fun appMayBeFrozenInBackground(): Boolean = true
+
 actual fun supportsPredictiveBack(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
 actual fun currentNetworkMeteringStatus(): NetworkMeteringStatus =

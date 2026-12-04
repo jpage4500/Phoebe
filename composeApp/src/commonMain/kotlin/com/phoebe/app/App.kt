@@ -10,6 +10,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -277,6 +279,9 @@ fun App(
             onSeek = state::seekTo,
         )
         DesktopKeyboardShortcutsEffect(onTogglePlayPause = { state.mediaKeyTogglePlayPause() })
+        // Lets a library sync cut short while the app was in the background resume on return.
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) { state.onAppBackgrounded() }
+        LifecycleEventEffect(Lifecycle.Event.ON_START) { state.onAppForegrounded() }
         Box(
             Modifier
                 .fillMaxSize()

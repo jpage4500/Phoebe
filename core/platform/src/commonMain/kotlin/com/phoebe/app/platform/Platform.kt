@@ -22,6 +22,12 @@ expect fun isDesktopPlatform(): Boolean
 
 expect fun isIosPlatform(): Boolean
 
+/**
+ * True where the OS suspends or freezes an app soon after it leaves the foreground (Android, iOS),
+ * cutting off work such as a library sync mid-request.
+ */
+expect fun appMayBeFrozenInBackground(): Boolean
+
 expect fun supportsPredictiveBack(): Boolean
 
 data class NetworkMeteringStatus(

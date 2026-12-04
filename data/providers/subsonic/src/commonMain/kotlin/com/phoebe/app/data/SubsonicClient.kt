@@ -22,8 +22,10 @@ import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.async
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -54,6 +56,9 @@ data class SubsonicPlayHistoryStats(
     /** Play state of each album fetched this time. Save these once [stats] are imported. */
     val fetchedAlbumStates: List<SubsonicAlbumPlayState>,
 )
+
+/** A full sync hands fetched albums to its caller to save in batches of this many. */
+const val SubsonicFullSyncSaveBatchAlbums = 100
 
 data class SubsonicFullCatalog(
     val snapshot: CatalogSnapshot,
@@ -107,6 +112,9 @@ class SubsonicClient(
      * fingerprint; when it returns tracks, they are used instead of fetching the album again.
      * Stars, ratings and play counts are left out of the fingerprint: they don't change an
      * album's track list, and stars are refreshed from getStarred2 on every sync.
+     *
+     * [onShell] gets the artists, albums and playlists (with Liked Songs as their only tracks)
+     * before any album's tracks are fetched, so the library can be browsed while they load.
      */
     suspend fun buildFullCatalog(
         server: PlexServer,
@@ -114,6 +122,9 @@ class SubsonicClient(
         username: String,
         password: String,
         reusableAlbumTracks: (albumId: String, fingerprint: String, songCount: Int?) -> List<Track>? = { _, _, _ -> null },
+        onAlbumsFetched: suspend (tracksByAlbum: Map<String, List<Track>>, fingerprints: Map<String, String>) -> Unit =
+            { _, _ -> },
+        onShell: suspend (shell: CatalogSnapshot) -> Unit = {},
         onProgress: suspend (message: String, loadedAlbums: Int, totalAlbums: Int) -> Unit = { _, _, _ -> },
     ): SubsonicFullCatalog {
         onProgress("Loading Subsonic artists…", 0, 0)
@@ -129,16 +140,53 @@ class SubsonicClient(
             reusableAlbumTracks(dto.id, albumFingerprints.getValue(dto.id), dto.songCount)?.let { dto.id to it }
         }.toMap()
         val albumsToFetch = albums.filter { it.id !in reusedTracks }
-        onProgress("Indexing Subsonic songs…", 0, albumsToFetch.size)
-        val fetchedTracks = albumTracksParallel(
-            server = server,
-            albums = albumsToFetch,
-            username = username,
-            password = password,
-            albumsById = albumsById,
-        ) { loaded, total ->
-            onProgress("Indexing Subsonic songs…", loaded, total)
+        val likedTracks = starred.tracks
+        val playlists = playlists(server, username, password).withLikedSongs(likedTracks)
+        val starredAlbums = albums
+            .map { album -> if (album.id.removePrefix("navidrome:") in starred.albumIds) album.copy(favorite = true) else album }
+        val starredArtists = artistsFromEndpoint.map { artist ->
+            if (artist.id.removePrefix("navidrome:") in starred.artistIds) artist.copy(favorite = true) else artist
         }
+        onShell(
+            CatalogSnapshot(
+                artists = mergeArtistsFromAlbums(starredArtists, starredAlbums),
+                albums = starredAlbums,
+                playlists = playlists,
+                tracksByParent = emptyMap<String, List<Track>>().withLikedSongs(likedTracks),
+            ),
+        )
+        // Progress counts reused albums as done, so a resumed sync carries on from where the last
+        // one stopped instead of counting the remaining albums up from zero.
+        onProgress("Loading album songs…", reusedTracks.size, albums.size)
+        // Hand fetched albums out in batches so the caller can save them as the sync goes: a sync
+        // cut short (app frozen in the background, process killed) then resumes from there.
+        val unsaved = LinkedHashMap<String, List<Track>>()
+        suspend fun flushUnsaved() {
+            if (unsaved.isEmpty()) return
+            onAlbumsFetched(unsaved.toMap(), unsaved.keys.associateWith { albumFingerprints.getValue(it) })
+            unsaved.clear()
+        }
+        val fetchedTracks = try {
+            albumTracksParallel(
+                server = server,
+                albums = albumsToFetch,
+                username = username,
+                password = password,
+                albumsById = albumsById,
+                onChunk = { chunk ->
+                    unsaved.putAll(chunk)
+                    if (unsaved.size >= SubsonicFullSyncSaveBatchAlbums) flushUnsaved()
+                },
+            ) { loaded, _ ->
+                onProgress("Loading album songs…", reusedTracks.size + loaded, albums.size)
+            }
+        } catch (error: Throwable) {
+            // A request cut off (network dropped with the screen off) fails the sync; keep the
+            // albums fetched since the last batch so the next run doesn't fetch them again.
+            withContext(NonCancellable) { runCatching { flushUnsaved() } }
+            throw error
+        }
+        flushUnsaved()
         // Library order, as before, so album track maps read the same either way.
         val tracksByAlbum = LinkedHashMap<String, List<Track>>(albums.size)
         albums.forEach { album ->
@@ -146,14 +194,7 @@ class SubsonicClient(
         }
         val albumsWithArtwork = enrichAlbumsFromTracks(albums, tracksByAlbum)
             .map { album -> if (album.id.removePrefix("navidrome:") in starred.albumIds) album.copy(favorite = true) else album }
-        val artists = mergeArtistsFromAlbums(
-            artistsFromEndpoint.map { artist ->
-                if (artist.id.removePrefix("navidrome:") in starred.artistIds) artist.copy(favorite = true) else artist
-            },
-            albumsWithArtwork,
-        )
-        val likedTracks = starred.tracks
-        val playlists = playlists(server, username, password).withLikedSongs(likedTracks)
+        val artists = mergeArtistsFromAlbums(starredArtists, albumsWithArtwork)
         val snapshot = CatalogSnapshot(
             artists = artists,
             albums = albumsWithArtwork,
@@ -242,6 +283,7 @@ class SubsonicClient(
         password: String,
         albumsById: Map<String, Album> = albums.associateBy { it.id },
         parallelism: Int = 8,
+        onChunk: suspend (tracksByAlbum: Map<String, List<Track>>) -> Unit = {},
         onProgress: suspend (loaded: Int, total: Int) -> Unit = { _, _ -> },
     ): Map<String, List<Track>> {
         if (albums.isEmpty()) return emptyMap()
@@ -265,8 +307,9 @@ class SubsonicClient(
                             }
                         }
                     }
-                }.awaitAll().forEach { (albumId, tracks) ->
-                    result[albumId] = tracks
+                }.awaitAll().also { fetched ->
+                    fetched.forEach { (albumId, tracks) -> result[albumId] = tracks }
+                    onChunk(fetched.toMap())
                 }
                 loaded += chunk.size
                 onProgress(loaded, albums.size)

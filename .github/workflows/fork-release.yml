@@ -185,6 +185,11 @@ jobs:
   macos:
     name: macOS
     needs: version
+    # Manual runs only: hosted macOS runners are often unavailable, and a merge run that
+    # waits ~15 min and gets cancelled marks the whole release as failed. For a merge's
+    # release, build the DMG locally with .github/fork/build-macos-release.sh, or run this
+    # workflow by hand.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 90
     env:

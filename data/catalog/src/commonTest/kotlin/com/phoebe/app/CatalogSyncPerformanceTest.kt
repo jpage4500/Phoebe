@@ -25,8 +25,8 @@ class CatalogSyncPerformanceTest {
             playlistsDone = false,
             playlistCount = 0,
         )
-        assertEquals("Fetching playlists…", waitingPlaylists.message)
-        assertEquals("1200 albums · 400 artists · waiting for playlists", waitingPlaylists.detail)
+        assertEquals("Loading library…", waitingPlaylists.message)
+        assertEquals("1200 albums · 400 artists", waitingPlaylists.detail)
     }
 
     @Test
@@ -39,7 +39,7 @@ class CatalogSyncPerformanceTest {
             playlistsDone = false,
             playlistCount = 0,
         )
-        assertEquals("Fetching albums, artists, playlists…", initial.message)
+        assertEquals("Loading library…", initial.message)
     }
 
     @Test

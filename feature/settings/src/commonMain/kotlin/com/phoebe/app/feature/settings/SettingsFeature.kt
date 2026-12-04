@@ -62,6 +62,7 @@ class SettingsRouteActions(
     val onLightModeChange: (Boolean) -> Unit,
     val onDesignChange: (String) -> Unit = {},
     val onTintChange: (String) -> Unit,
+    val onSignOut: () -> Unit = {},
     val onDownloadDirectory: (String?) -> Unit,
     val onDeleteAllDownloads: () -> Unit,
     val onDeleteCompletedDownloads: () -> Unit = {},

@@ -90,6 +90,8 @@ actual fun isDesktopPlatform(): Boolean = true
 
 actual fun isIosPlatform(): Boolean = false
 
+actual fun appMayBeFrozenInBackground(): Boolean = false
+
 actual fun supportsPredictiveBack(): Boolean = false
 
 actual fun currentNetworkMeteringStatus(): NetworkMeteringStatus =

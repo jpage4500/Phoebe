@@ -82,6 +82,7 @@ import com.phoebe.app.platform.PhoebeLog
 import com.phoebe.app.platform.withNetworkTimeoutOrNull
 import com.phoebe.app.platform.catalogTrackIndexParallelism
 import com.phoebe.app.platform.currentTimeMs
+import com.phoebe.app.platform.logDetail
 import com.phoebe.app.platform.downloadParallelism
 import com.phoebe.app.platform.shouldDeferCatalogMemoryUpdates
 import com.phoebe.app.platform.isDesktopPlatform
@@ -138,6 +139,7 @@ import kotlin.concurrent.Volatile
 import kotlin.random.Random
 
 private const val PlayHistorySyncMessage = "Syncing play history…"
+private const val RefreshLockSlowWaitMs = 500L
 private const val DownloadChunkSize = 64 * 1024
 private const val DownloadProgressByteInterval = 2 * 1024 * 1024L
 private const val DownloadProgressStep = 0.05f
@@ -262,6 +264,33 @@ class CatalogRepository(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     private val refreshMutex = Mutex()
+
+    /** Which sync holds [refreshMutex], so a sync stuck waiting for it can say what it waits on. */
+    private var refreshLockHolder: String? = null
+
+    /**
+     * [refreshMutex] with logging: a sync that has to wait says who holds the lock, and how long it
+     * waited once it gets in. A sync that never finishes otherwise blocks every later one silently.
+     */
+    private suspend inline fun <T> withRefreshLock(label: String, block: () -> T): T {
+        val holder = refreshLockHolder
+        if (refreshMutex.isLocked) {
+            PhoebeLog.d("CatalogRepository") { "$label waiting for refresh lock held by ${holder ?: "unknown"}" }
+        }
+        val waitStart = currentTimeMs()
+        return refreshMutex.withLock {
+            val waitedMs = currentTimeMs() - waitStart
+            if (waitedMs >= RefreshLockSlowWaitMs) {
+                PhoebeLog.d("CatalogRepository") { "$label got refresh lock after ${waitedMs}ms" }
+            }
+            refreshLockHolder = label
+            try {
+                block()
+            } finally {
+                refreshLockHolder = null
+            }
+        }
+    }
     private val catalogMergeMutex = Mutex()
     private val downloadMutex = Mutex()
     private val downloadStatusMutex = Mutex()
@@ -693,8 +722,7 @@ class CatalogRepository(
         trace.mark("restoreCachedCatalog start", CatalogSyncStepKind.Other)
         mutableCatalogSyncState.value = CatalogSyncState(
             phase = CatalogSyncPhase.RestoringCache,
-            message = "Restoring library from disk…",
-            detail = "Reading cached artists, albums, and playlists",
+            message = "Restoring library…",
             blocking = false,
         )
         try {
@@ -823,7 +851,7 @@ class CatalogRepository(
         var persistSnapshot = true
         var foregroundRefreshing = false
         syncedTrackIdsDuringRefresh.clear()
-        val snapshot = refreshMutex.withLock {
+        val snapshot = withRefreshLock("plex refresh") {
             var previous = mutableCatalog.value
             val preserveTracksFrom = tracksToPreserveDuringRefresh(previous)
             if (previous.tracksByParent.isEmpty() && preserveTracksFrom.isNotEmpty()) {
@@ -932,13 +960,12 @@ class CatalogRepository(
                     popCatalogRefreshing()
                     foregroundRefreshing = false
                 }
-                val artistCount = reconciledSnapshot.artists.size
                 val albumCount = metadataMerged.albums.size
                 val playlistCount = reconciledSnapshot.playlists.size
                 mutableCatalogSyncState.value = CatalogSyncState(
                     phase = CatalogSyncPhase.LoadingSongs,
                     message = if (backgroundRefresh) "Updating library…" else "Indexing songs…",
-                    detail = "$artistCount artists, $albumCount albums, $playlistCount playlists",
+                    detail = "${formatSyncCount(albumCount)} albums",
                     loadedAlbums = albumCount,
                     loadedTracks = reconciledSnapshot.tracksByParent.values.sumOf { it.size },
                     totalPlaylists = playlistCount,
@@ -986,7 +1013,7 @@ class CatalogRepository(
                 mutableCatalogSyncState.value = mutableCatalogSyncState.value.copy(
                     phase = CatalogSyncPhase.FinishingArtwork,
                     message = "Finalizing artwork…",
-                    detail = "Matching album and artist artwork",
+                    detail = null,
                     loadedAlbums = mutableCatalog.value.albums.size,
                     loadedTracks = mutableCatalog.value.tracksByParent.values.sumOf { it.size },
                     blocking = false,
@@ -1096,14 +1123,17 @@ class CatalogRepository(
         val currentSession = session ?: return
         if (currentSession.selectedServer == null || currentSession.selectedLibrary == null) return
         if (currentSession.token.isBlank()) return
-        refreshMutex.withLock {
+        withRefreshLock("lightweight sync") {
             val remoteShell = when {
                 currentSession.isPlex() -> lightweightPlexShell(currentSession)
                 currentSession.isEmbyFamily() -> lightweightJellyfinShell(currentSession)
                 currentSession.isNavidrome() -> lightweightNavidromeShell(currentSession)
                 else -> CatalogSnapshot()
             }
-            if (!remoteShell.isNotEmpty()) return@withLock
+            if (!remoteShell.isNotEmpty()) {
+                PhoebeLog.d("CatalogRepository") { "lightweight sync done → empty shell, nothing merged" }
+                return@withRefreshLock
+            }
             val merged = mergeLightweightRemoteShell(
                 previous = mutableCatalog.value,
                 remotePrefix = currentSession.providerType.catalogPrefix,
@@ -1119,6 +1149,10 @@ class CatalogRepository(
                 merged.playlists
                     .filter { it.isLikedSongsPlaylist() && merged.tracksByParent[it.id] != previous.tracksByParent[it.id] }
                     .forEach { persistPlaylistTracksAsync(merged, it.id) }
+            }
+            PhoebeLog.d("CatalogRepository") {
+                "lightweight sync done → ${remoteShell.albums.size} shell albums, " +
+                    "catalog ${mutableCatalog.value.albums.size} albums"
             }
         }
         refetchChangedRemotePlaylists(currentSession)
@@ -1315,7 +1349,7 @@ class CatalogRepository(
             "refreshLocalFoldersOnly start → localFolders=${mediaSourcesRepository.state.value.localFolders.count { it.enabled }}"
         }
         try {
-            refreshMutex.withLock {
+            withRefreshLock("local folders refresh") {
                 withCatalogRefreshing {
                     mutableCatalogSyncState.value = CatalogSyncState(
                         phase = CatalogSyncPhase.LoadingLibrary,
@@ -1372,7 +1406,7 @@ class CatalogRepository(
                 "localFolders=${mediaSourcesRepository.state.value.localFolders.count { it.enabled }}"
         }
         val snapshot = try {
-            refreshMutex.withLock {
+            withRefreshLock("adapter refresh") {
                 withCatalogRefreshing {
                     mutableCatalogSyncState.value = CatalogSyncState(
                         phase = CatalogSyncPhase.LoadingLibrary,
@@ -1443,7 +1477,7 @@ class CatalogRepository(
                 "localFolders=${mediaSourcesRepository.state.value.localFolders.count { it.enabled }}"
         }
         val snapshot = try {
-            refreshMutex.withLock {
+            withRefreshLock("paged adapter refresh") {
                 withCatalogRefreshing {
                     mutableCatalogSyncState.value = CatalogSyncState(
                         phase = CatalogSyncPhase.LoadingLibrary,
@@ -1517,7 +1551,7 @@ class CatalogRepository(
         }
         var foregroundRefreshing = false
         val snapshot = try {
-            refreshMutex.withLock {
+            withRefreshLock("navidrome refresh") {
                 val previous = mutableCatalog.value
                 pushCatalogRefreshing()
                 foregroundRefreshing = true
@@ -1537,7 +1571,10 @@ class CatalogRepository(
                         localFolders = mediaSourcesRepository.state.value.localFolders,
                         localFileMetadataCache = localFileMetadataCache,
                     )
-                    val server = session.selectedServer ?: return@withLock previous
+                    val server = session.selectedServer ?: return@withRefreshLock previous
+                    PhoebeLog.d("CatalogRepository") {
+                        "navidrome refresh running → mode=${session.jellyfinSyncMode.name}, cached albums=${previous.albums.size}"
+                    }
                     val username = session.userName
                     val password = session.token
                     val library = session.selectedLibrary ?: NavidromeAllMusicLibrary
@@ -1609,7 +1646,7 @@ class CatalogRepository(
                             val shell = subsonicClient.quickCatalogShell(server, username, password)
                             publishNavidromeProgress(
                                 raw = shell,
-                                message = "Indexing Subsonic songs…",
+                                message = "Loading album songs…",
                                 persistProgress = true,
                                 publishShell = true,
                             )
@@ -1647,7 +1684,7 @@ class CatalogRepository(
                                     raw = shell.copy(
                                         tracksByParent = tracksWithLiked,
                                     ),
-                                    message = "Indexing Subsonic songs…",
+                                    message = "Loading album songs…",
                                 )
                             }
                         } else {
@@ -1670,13 +1707,14 @@ class CatalogRepository(
                                 }
                             }
                             // Albums whose fingerprint and song count still match the last full sync
-                            // reuse their cached tracks instead of one getAlbum call each.
+                            // (or the batches an interrupted one saved) reuse their cached tracks
+                            // instead of one getAlbum call each.
                             val albumScope = RemoteSyncStateStore.albumScope(remotePrefix, server.id)
                             val savedAlbumFingerprints = remoteSyncState.values(albumScope)
                             val cachedTracks = if (savedAlbumFingerprints.isEmpty()) {
                                 emptyMap()
                             } else {
-                                tracksToPreserveDuringRefresh(previous)
+                                tracksToReuseInFullSync(previous, remotePrefix, savedAlbumFingerprints.keys)
                             }
                             val build = subsonicClient.buildFullCatalog(
                                 server = server,
@@ -1684,12 +1722,53 @@ class CatalogRepository(
                                 username = username,
                                 password = password,
                                 reusableAlbumTracks = { albumId, fingerprint, songCount ->
+                                    // songCount counts library songs only; Octo's getAlbum also lists
+                                    // songs not in the library yet (isExternal), so leave those out.
                                     cachedTracks["$remotePrefix:$albumId"]?.takeIf { cached ->
                                         savedAlbumFingerprints[albumId] == fingerprint &&
-                                            songCount != null && songCount > 0 && cached.size == songCount
+                                            songCount != null && songCount > 0 &&
+                                            cached.count { !it.isExternal } == songCount
                                     }
                                 },
+                                onAlbumsFetched = { tracksByAlbum, fingerprints ->
+                                    // Saved as the sync goes so an interrupted sync resumes from here.
+                                    // Queued writes outlive a cancelled sync. Tracks go first: a saved
+                                    // fingerprint without its tracks fails the song-count check above
+                                    // and is fetched again, so the order is safe either way.
+                                    val prefixedTracks = CatalogMerge.withPrefix(
+                                        remotePrefix,
+                                        CatalogSnapshot(tracksByParent = tracksByAlbum),
+                                    ).tracksByParent
+                                    enqueueCatalogDbWrite {
+                                        persistTracksByParentWithoutClearingCatalog(prefixedTracks)
+                                        remoteSyncState.put(albumScope, fingerprints)
+                                    }
+                                    // Show the batch's songs now rather than when the whole sync ends.
+                                    catalogMergeMutex.withLock {
+                                        val cur = mutableCatalog.value
+                                        publish(
+                                            cur.copy(tracksByParent = mergeTrackParents(cur.tracksByParent, prefixedTracks)),
+                                            persist = false,
+                                        )
+                                    }
+                                    PhoebeLog.d("CatalogRepository") {
+                                        "Subsonic full sync → saved ${tracksByAlbum.size} albums so an interrupted sync can resume"
+                                    }
+                                },
+                                onShell = { shell ->
+                                    // Artists, albums and playlists can be browsed while album songs
+                                    // load; an album opened before its songs arrive fetches them itself.
+                                    publishNavidromeProgress(
+                                        raw = shell,
+                                        message = "Loading album songs…",
+                                        persistProgress = true,
+                                        publishShell = true,
+                                    )
+                                },
                             ) { _, loadedAlbums, totalAlbums ->
+                                if (loadedAlbums == 1 || loadedAlbums % 100 == 0 || loadedAlbums == totalAlbums) {
+                                    PhoebeLog.d("CatalogRepository") { "Subsonic full sync → album $loadedAlbums/$totalAlbums" }
+                                }
                                 indexedAlbumPages = loadedAlbums
                                 totalAlbumPages = totalAlbums
                             }
@@ -1706,7 +1785,7 @@ class CatalogRepository(
                             }
                             publishNavidromeProgress(
                                 raw = remoteRaw,
-                                message = "Indexing Subsonic songs…",
+                                message = "Loading album songs…",
                                 persistProgress = true,
                                 publishShell = true,
                             )
@@ -1771,7 +1850,11 @@ class CatalogRepository(
                 }
             }
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
+            if (error is CancellationException) {
+                PhoebeLog.d("CatalogRepository") { "navidrome refresh cancelled" }
+                throw error
+            }
+            PhoebeLog.d("CatalogRepository") { "navidrome refresh failed: ${error.logDetail()}" }
             mutableCatalogSyncState.value = CatalogSyncState(
                 phase = CatalogSyncPhase.Failed,
                 message = error.message ?: "$remoteLabel sync failed.",
@@ -1799,7 +1882,7 @@ class CatalogRepository(
         var foregroundRefreshing = false
         syncedTrackIdsDuringRefresh.clear()
         val snapshot = try {
-            refreshMutex.withLock {
+            withRefreshLock("jellyfin refresh") {
                 var previous = mutableCatalog.value
                 val preserveTracksFrom = tracksToPreserveDuringRefresh(previous)
                 if (previous.tracksByParent.isEmpty() && preserveTracksFrom.isNotEmpty()) {
@@ -2149,7 +2232,7 @@ class CatalogRepository(
         val library = session.selectedLibrary ?: return
         val token = session.token.takeIf { it.isNotBlank() } ?: return
         val userId = session.userId?.takeIf { it.isNotBlank() } ?: return
-        refreshMutex.withLock {
+        withRefreshLock("jellyfin page load") {
             val current = mutableCatalog.value
             val info = current.remotePageInfo
             val alreadyLoaded = when (kind) {
@@ -2226,7 +2309,7 @@ class CatalogRepository(
     private suspend fun loadAdapterLibraryPage(session: PlexSession, kind: JellyfinLibraryPageKind, pageIndex: Int) {
         if (kind != JellyfinLibraryPageKind.Albums) return
         val adapter = providerRegistry.adapterFor(session)?.takeIf { it.capabilities.pagedCatalog } ?: return
-        refreshMutex.withLock {
+        withRefreshLock("adapter page load") {
             val current = mutableCatalog.value
             val info = current.remotePageInfo
             if (pageIndex in info.loadedAlbumPages) return
@@ -2685,13 +2768,12 @@ class CatalogRepository(
         mutableCatalog.value = snapshot
         enqueueCatalogDbWrite { persistCatalogShell(snapshot) }
         if (!updateSyncState) return
-        val artistCount = snapshot.artists.size
         val albumCount = snapshot.albums.size
         val playlistCount = snapshot.playlists.size
         mutableCatalogSyncState.value = CatalogSyncState(
             phase = CatalogSyncPhase.LoadingLibrary,
             message = message,
-            detail = "$artistCount artists · $albumCount albums · $playlistCount playlists",
+            detail = "${formatSyncCount(albumCount)} albums",
             loadedAlbums = albumCount,
             loadedTracks = snapshot.tracksByParent.values.sumOf { it.size },
             totalPlaylists = playlistCount,
@@ -3302,6 +3384,21 @@ class CatalogRepository(
         return readTracksFromDatabase().tracksByParent
     }
 
+    /**
+     * Cached tracks a full sync may reuse for [albumIds] (unprefixed). Memory holds them after a
+     * completed sync; after an interrupted one only the database has the batches it saved, so
+     * read that too when memory is missing any of them.
+     */
+    private suspend fun tracksToReuseInFullSync(
+        previous: CatalogSnapshot,
+        prefix: String,
+        albumIds: Set<String>,
+    ): Map<String, List<Track>> {
+        val inMemory = previous.withoutInactiveLocalFolderCatalog(activeLocalFolderIds()).tracksByParent
+        if (inMemory.isNotEmpty() && albumIds.all { "$prefix:$it" in inMemory }) return inMemory
+        return readTracksFromDatabase().tracksByParent + inMemory
+    }
+
     private suspend fun hydrateCachedTracksAfterShellRestore(restoredShell: CatalogSnapshot) {
         val tracks = readTracksFromDatabase()
         if (tracks.tracksByParent.isEmpty()) return
@@ -3384,7 +3481,7 @@ class CatalogRepository(
         publishCatalogSyncState(
             mutableCatalogSyncState.value.copy(
                 phase = CatalogSyncPhase.LoadingSongs,
-                message = "Indexing Subsonic songs…",
+                message = "Loading album songs…",
                 detail = "$loadedAlbumPages / $totalAlbumPages albums",
                 loadedAlbums = mutableCatalog.value.albums.size,
                 loadedTracks = mutableCatalog.value.tracksByParent.values.sumOf { it.size },
@@ -3634,11 +3731,7 @@ class CatalogRepository(
                 message = "Loading playlist tracks…",
                 totalPlaylists = total,
                 warmedPlaylists = 0,
-                detail = if (total == 1) {
-                    playlists.first().title
-                } else {
-                    "Starting with ${playlists.first().title}"
-                },
+                detail = "0 / $total playlists",
             )
         }
         try {
@@ -3654,7 +3747,7 @@ class CatalogRepository(
                                 publishCatalogSyncState(
                                     mutableCatalogSyncState.value.copy(
                                         message = "Loading playlist tracks…",
-                                        detail = "${playlist.title} · $nextIndex of $total",
+                                        detail = "$nextIndex / $total playlists",
                                         progress = (nextIndex - 1).toFloat() / total.coerceAtLeast(1),
                                     ),
                                 )
@@ -3689,7 +3782,7 @@ class CatalogRepository(
                                 publishCatalogSyncState(
                                     mutableCatalogSyncState.value.copy(
                                         warmedPlaylists = warmed,
-                                        detail = "${playlist.title} · $warmed of $total",
+                                        detail = "$warmed / $total playlists",
                                         progress = warmed.toFloat() / total.coerceAtLeast(1),
                                     ),
                                 )

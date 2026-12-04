@@ -112,6 +112,8 @@ import com.phoebe.app.platform.currentTimeMs
 import com.phoebe.app.platform.defaultDownloadWifiOnly
 import com.phoebe.app.platform.discoverJellyfinServers as discoverJellyfinServersOnNetwork
 import com.phoebe.app.platform.isDebugBuild
+import com.phoebe.app.platform.logDetail
+import com.phoebe.app.platform.appMayBeFrozenInBackground
 import com.phoebe.app.platform.isDesktopPlatform
 import com.phoebe.app.platform.openExternalUrl
 import com.phoebe.app.platform.requestNotificationPermission
@@ -757,6 +759,15 @@ class AppState(
                 !dependencies.catalogRepository.catalog.value.hasBrowseableContent()
             ) {
                 refreshCatalogSuspended(catalogMessage = "Library refreshed.")
+                refreshedCatalogOnStartup = true
+            }
+            if (!refreshedCatalogOnStartup && hasRemoteLibrary &&
+                dependencies.catalogSyncService.hasInterruptedRefresh(session.value)
+            ) {
+                // Mobile launches don't run a full sync, so one cut short last session (app frozen
+                // with the screen off, or killed) would otherwise never finish.
+                PhoebeLog.d("AppState") { "resuming library sync interrupted last session" }
+                resumeInterruptedLibraryRefresh()
                 refreshedCatalogOnStartup = true
             }
             cacheDownloadedArtworkInBackground()
@@ -1826,6 +1837,7 @@ class AppState(
             dependencies.catalogRepository.clearActiveSyncProgress()
             throw error
         } catch (error: Throwable) {
+            PhoebeLog.d("AppState") { "catalog refresh failed: ${error.logDetail()}" }
             mutableMessage.value = error.message ?: "Something went sideways."
         } finally {
             if (catalogRefreshJob == currentJob) {
@@ -2030,6 +2042,50 @@ class AppState(
                 downloadedArtworkCacheJob?.cancel()
                 downloadedArtworkCacheJob = null
             }
+        }
+    }
+
+    /** When the app last left the foreground; null while it's in the foreground. */
+    private var backgroundedAtMs: Long? = null
+
+    /** The app left the foreground (Android: the activity stopped, e.g. the screen turned off). */
+    fun onAppBackgrounded() {
+        backgroundedAtMs = currentTimeMs()
+    }
+
+    /**
+     * The app is back in the foreground. A library sync interrupted while it was away resumes:
+     * one that failed or was killed starts again, and on platforms that freeze background apps,
+     * one still running after long enough away to have been frozen restarts, because its requests
+     * were cut off. Navidrome Full syncs save their progress, so restarting only fetches the rest.
+     */
+    fun onAppForegrounded() {
+        val backgroundMs = backgroundedAtMs?.let { currentTimeMs() - it } ?: return
+        backgroundedAtMs = null
+        scope.launch {
+            val current = session.value ?: return@launch
+            if (current.selectedLibrary == null) return@launch
+            if (!dependencies.catalogSyncService.hasInterruptedRefresh(current)) return@launch
+            val running = catalogRefreshJob?.isActive == true
+            if (running && (!appMayBeFrozenInBackground() || backgroundMs < InterruptedSyncBackgroundMs)) {
+                return@launch
+            }
+            PhoebeLog.d("AppState") {
+                if (running) {
+                    "restarting library sync after ${backgroundMs}ms in the background"
+                } else {
+                    "resuming interrupted library sync"
+                }
+            }
+            resumeInterruptedLibraryRefresh()
+        }
+    }
+
+    /** Runs the interrupted refresh again in its own job, replacing any refresh still running. */
+    private fun resumeInterruptedLibraryRefresh() {
+        cancelLightweightRemoteSync()
+        scope.launch {
+            refreshCatalogSuspended(catalogMessage = "Library ready.")
         }
     }
 
@@ -5019,6 +5075,9 @@ private fun List<Track>.singleProviderTypeOrNull(): MediaProviderType? {
 private fun Long?.orZero(): Long = this ?: 0L
 
 private const val PlaybackHistoryDedupeWindowMs = 30_000L
+
+/** Background time after which Android/iOS may have frozen the app and cut off a running sync. */
+private const val InterruptedSyncBackgroundMs = 10_000L
 
 private const val KeepPlayingRemainingThresholdMs = 8L * 60L * 1000L
 private const val KeepPlayingEndedTailSlackMs = 1_500L
