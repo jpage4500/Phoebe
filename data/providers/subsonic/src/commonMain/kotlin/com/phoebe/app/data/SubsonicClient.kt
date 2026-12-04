@@ -55,6 +55,9 @@ data class SubsonicPlayHistoryStats(
     val fetchedAlbumStates: List<SubsonicAlbumPlayState>,
 )
 
+/** A full sync hands fetched albums to its caller to save in batches of this many. */
+const val SubsonicFullSyncSaveBatchAlbums = 100
+
 data class SubsonicFullCatalog(
     val snapshot: CatalogSnapshot,
     /** Fingerprint of every album in the library, keyed by album id; see [SubsonicClient.buildFullCatalog]. */
@@ -114,6 +117,8 @@ class SubsonicClient(
         username: String,
         password: String,
         reusableAlbumTracks: (albumId: String, fingerprint: String, songCount: Int?) -> List<Track>? = { _, _, _ -> null },
+        onAlbumsFetched: suspend (tracksByAlbum: Map<String, List<Track>>, fingerprints: Map<String, String>) -> Unit =
+            { _, _ -> },
         onProgress: suspend (message: String, loadedAlbums: Int, totalAlbums: Int) -> Unit = { _, _, _ -> },
     ): SubsonicFullCatalog {
         onProgress("Loading Subsonic artists…", 0, 0)
@@ -130,15 +135,28 @@ class SubsonicClient(
         }.toMap()
         val albumsToFetch = albums.filter { it.id !in reusedTracks }
         onProgress("Indexing Subsonic songs…", 0, albumsToFetch.size)
+        // Hand fetched albums out in batches so the caller can save them as the sync goes: a sync
+        // cut short (app frozen in the background, process killed) then resumes from there.
+        val unsaved = LinkedHashMap<String, List<Track>>()
+        suspend fun flushUnsaved() {
+            if (unsaved.isEmpty()) return
+            onAlbumsFetched(unsaved.toMap(), unsaved.keys.associateWith { albumFingerprints.getValue(it) })
+            unsaved.clear()
+        }
         val fetchedTracks = albumTracksParallel(
             server = server,
             albums = albumsToFetch,
             username = username,
             password = password,
             albumsById = albumsById,
+            onChunk = { chunk ->
+                unsaved.putAll(chunk)
+                if (unsaved.size >= SubsonicFullSyncSaveBatchAlbums) flushUnsaved()
+            },
         ) { loaded, total ->
             onProgress("Indexing Subsonic songs…", loaded, total)
         }
+        flushUnsaved()
         // Library order, as before, so album track maps read the same either way.
         val tracksByAlbum = LinkedHashMap<String, List<Track>>(albums.size)
         albums.forEach { album ->
@@ -242,6 +260,7 @@ class SubsonicClient(
         password: String,
         albumsById: Map<String, Album> = albums.associateBy { it.id },
         parallelism: Int = 8,
+        onChunk: suspend (tracksByAlbum: Map<String, List<Track>>) -> Unit = {},
         onProgress: suspend (loaded: Int, total: Int) -> Unit = { _, _ -> },
     ): Map<String, List<Track>> {
         if (albums.isEmpty()) return emptyMap()
@@ -265,8 +284,9 @@ class SubsonicClient(
                             }
                         }
                     }
-                }.awaitAll().forEach { (albumId, tracks) ->
-                    result[albumId] = tracks
+                }.awaitAll().also { fetched ->
+                    fetched.forEach { (albumId, tracks) -> result[albumId] = tracks }
+                    onChunk(fetched.toMap())
                 }
                 loaded += chunk.size
                 onProgress(loaded, albums.size)

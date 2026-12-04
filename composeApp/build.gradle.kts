@@ -317,6 +317,7 @@ kotlin {
             implementation(libs.haze.blur)
             implementation(libs.coroutines.core)
             implementation(libs.lifecycle.viewmodel)
+            implementation(libs.lifecycle.runtime.compose)
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.json)

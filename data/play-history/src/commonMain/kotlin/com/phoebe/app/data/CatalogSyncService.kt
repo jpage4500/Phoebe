@@ -9,6 +9,7 @@ import com.phoebe.app.domain.isNavidrome
 import com.phoebe.app.domain.isPlex
 import com.phoebe.app.domain.supportsRemotePlaylists
 import com.phoebe.app.platform.PhoebeLog
+import com.phoebe.app.platform.currentTimeMs
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
@@ -22,6 +23,7 @@ class CatalogSyncService(
     private val jellyfinPlayHistorySyncer: JellyfinPlayHistorySyncer,
     private val navidromePlayHistorySyncer: NavidromePlayHistorySyncer,
     private val libraryChangeDetector: LibraryChangeDetector,
+    private val syncStateStore: RemoteSyncStateStore,
 ) {
     /**
      * Rebuilds the catalog from the server. A background refresh over a cached catalog (the
@@ -35,7 +37,9 @@ class CatalogSyncService(
     ) {
         val signal = session?.takeIf { it.selectedServer != null && it.selectedLibrary != null }
             ?.let { libraryChangeDetector.currentSignal(it) }
-        if (session != null && signal != null && backgroundIfCached &&
+        val pendingScope = session?.let { RemoteSyncStateStore.pendingRefreshScope(it) }
+        val resumingInterrupted = pendingScope != null && syncStateStore.values(pendingScope).isNotEmpty()
+        if (session != null && signal != null && backgroundIfCached && !resumingInterrupted &&
             catalogRepository.canSkipUnchangedRemoteRefresh(session) &&
             libraryChangeDetector.isUnchangedSinceLastSync(session, signal)
         ) {
@@ -46,11 +50,23 @@ class CatalogSyncService(
             ensureLikedSongsPlaylistIfPossible(session)
             return
         }
+        if (pendingScope != null) {
+            syncStateStore.put(pendingScope, mapOf(PendingStartedAtKey to currentTimeMs().toString()))
+        }
         catalogRepository.refreshAggregated(session, backgroundIfCached = backgroundIfCached)
+        // Only reached when the refresh completes; a failed or cancelled one leaves the marker
+        // for [hasInterruptedRefresh] to find.
+        if (pendingScope != null) syncStateStore.clearScope(pendingScope)
         // Saved after the refresh, with the signal read before it, so a change made mid-sync
         // still shows up as a change next time.
         if (session != null && signal != null) libraryChangeDetector.saveSyncedSignal(session, signal)
         ensureLikedSongsPlaylistIfPossible(session)
+    }
+
+    /** True when a library refresh of [session]'s library started and never completed. */
+    suspend fun hasInterruptedRefresh(session: PlexSession?): Boolean {
+        val scope = session?.let { RemoteSyncStateStore.pendingRefreshScope(it) } ?: return false
+        return syncStateStore.values(scope).isNotEmpty()
     }
 
     /** Makes the next sync download everything, e.g. when switching to Full sync. */
@@ -140,3 +156,5 @@ class CatalogSyncService(
         plexPlayHistorySyncer.refreshViewCountsForTrackIds(session, trackIds)
     }
 }
+
+private const val PendingStartedAtKey = "startedAtMs"

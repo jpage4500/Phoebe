@@ -56,6 +56,12 @@ class RemoteSyncStateStore(private val database: PhoebeDatabase) {
             return "library:${session.providerType.catalogPrefix}:${server.id}:${library.key}:$user"
         }
 
+        /**
+         * Set while a library refresh of the selected library runs and cleared when it completes,
+         * so a refresh cut short (app frozen in the background, process killed) can be resumed.
+         */
+        fun pendingRefreshScope(session: PlexSession): String? = libraryScope(session)?.let { "pending-refresh:$it" }
+
         /** Per-album fingerprints from the last full sync of this server. */
         fun albumScope(prefix: String, serverId: String): String = "albums:$prefix:$serverId"
 

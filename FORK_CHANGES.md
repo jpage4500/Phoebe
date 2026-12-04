@@ -85,6 +85,7 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 
 - The launch refresh skips the full sync when the server reports no library changes.
 - A full Navidrome sync only fetches new or changed albums.
+- A library sync cut short (screen off, app frozen or killed) resumes when the app is next opened or brought back. A Navidrome Full sync saves its progress every 100 albums, so it only fetches the rest.
 - Subsonic play-history sync is faster (parallel requests, only recently played albums) and shows its progress on refresh.
 
 ## Backup and restore
