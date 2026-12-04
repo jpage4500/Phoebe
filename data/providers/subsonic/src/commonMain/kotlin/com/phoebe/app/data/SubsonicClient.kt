@@ -456,6 +456,7 @@ class SubsonicClient(
                 trackCount = it.songCount ?: 0,
                 thumbUrl = it.coverArt?.let { cover -> coverArtUrl(server.uri, username, password, cover) },
                 favorite = false,
+                changedAt = it.changed,
             )
         }
     }
@@ -1116,6 +1117,7 @@ private data class SubsonicPlaylistDto(
     val name: String,
     val songCount: Int? = null,
     val coverArt: String? = null,
+    val changed: String? = null,
     val entry: List<SubsonicSongDto> = emptyList(),
 )
 

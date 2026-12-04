@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -103,8 +104,10 @@ import com.phoebe.app.domain.supportsLibrarySyncMode
 import com.phoebe.app.domain.StreamingPolicySettings
 import com.phoebe.app.domain.StreamingQuality
 import com.phoebe.app.domain.providerLabel
+import com.phoebe.app.platform.DebugLogging
 import com.phoebe.app.platform.PhoebeBuildInfo
 import com.phoebe.app.platform.SecureCredentialAvailability
+import com.phoebe.app.platform.isDebugBuild
 import com.phoebe.app.platform.isDesktopPlatform
 import com.phoebe.app.platform.openExternalUrl
 import com.phoebe.app.platform.rememberPickDownloadDirectory
@@ -124,6 +127,7 @@ import com.phoebe.app.ui.libraryAdaptiveColumnCount
 import com.phoebe.app.remote.RemoteConnectionStatus
 import com.phoebe.app.updates.AppUpdateState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 enum class SettingsCategoryGroup(val label: String) {
@@ -3152,6 +3156,8 @@ private fun AboutSettingsCard(
             onInstallUpdate = onInstallUpdate,
         )
         Spacer(Modifier.height(8.dp))
+        DebugLoggingRow()
+        Spacer(Modifier.height(8.dp))
         AboutLinkRow(
             title = "Project on GitHub",
             subtitle = "Source code, releases, and issues",
@@ -3168,6 +3174,25 @@ private fun AboutSettingsCard(
         Spacer(Modifier.height(if (compact) 12.dp else 14.dp))
         ImageCreditsSection()
     }
+}
+
+/** Lets a release build write its logs to logcat. Debug builds always do, so it shows as on. */
+@Composable
+private fun DebugLoggingRow() {
+    val scope = rememberCoroutineScope()
+    val enabled by DebugLogging.enabled.collectAsState()
+    val alwaysOn = isDebugBuild()
+    SettingsSwitchRow(
+        title = "Debug logging",
+        subtitle = if (alwaysOn) {
+            "Always on in debug builds"
+        } else {
+            "Write diagnostic logs to the device log (adb logcat). Nothing leaves the device."
+        },
+        checked = alwaysOn || enabled,
+        enabled = !alwaysOn,
+        onCheckedChange = { value -> scope.launch { DebugLogging.setEnabled(value) } },
+    )
 }
 
 @Composable

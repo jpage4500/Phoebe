@@ -58,5 +58,8 @@ class RemoteSyncStateStore(private val database: PhoebeDatabase) {
 
         /** Per-album fingerprints from the last full sync of this server. */
         fun albumScope(prefix: String, serverId: String): String = "albums:$prefix:$serverId"
+
+        /** Each playlist's server change time from when its cached songs were last fetched. */
+        fun playlistScope(prefix: String, serverId: String): String = "playlists:$prefix:$serverId"
     }
 }

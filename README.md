@@ -8,6 +8,8 @@ Phoebe is a Compose Multiplatform music player for Plex, Jellyfin, Emby, Subsoni
 
 Try the web build at [music.joetr.com](https://music.joetr.com), or grab native installers and mobile binaries from [GitHub Releases](https://github.com/j-roskopf/Phoebe/releases).
 
+> **Phoebe+ fork:** this fork adds features and fixes on top of upstream. See [FORK_CHANGES.md](FORK_CHANGES.md) for what's changed and which items have been merged upstream.
+
 ## Music providers
 
 Phoebe can sign in to one remote music source at a time (plus optional local folders). Catalog IDs are prefixed (`plex:`, `jellyfin:`, `emby:`, `navidrome:`, `music-assistant:`) so items from different backends can be merged with local files in search and the library.

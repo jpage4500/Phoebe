@@ -43,6 +43,17 @@ interface CastController {
     fun showDevicePicker()
     fun disconnect()
     fun loadQueue(queue: List<Track>, startIndex: Int = 0, startPositionMs: Long = 0L)
+
+    /**
+     * Replace the songs after the current one while it keeps playing. [queue] must hold the same
+     * songs as the cast queue up to and including [currentIndex]. The default reloads the whole
+     * queue at the current position, which can briefly interrupt the song; controllers that can
+     * edit the receiver's queue in place override it.
+     */
+    fun updateUpNext(queue: List<Track>, currentIndex: Int) {
+        loadQueue(queue, currentIndex, state.value.positionMs)
+    }
+
     fun togglePlayPause()
     fun next()
     fun previous()

@@ -87,6 +87,11 @@ private class AndroidCastController : CastController {
     private var mediaErrorTrackId: String? = null
     private var endingSessionIntentionally = false
     private var lastLoggedRemoteState: String? = null
+    /** Local queue length when the user last edited the cast queue; see [deviceQueueExtension]. */
+    private var localQueueSizeAtUpNextEdit: Int? = null
+    private var upNextEditInFlight = false
+    private var upNextEditSeq = 0L
+    private var pendingUpNextEdit: AppQueueSnapshot? = null
 
     private val mutableState = MutableStateFlow(
         CastState(
@@ -218,7 +223,151 @@ private class AndroidCastController : CastController {
     }
 
     override fun loadQueue(queue: List<Track>, startIndex: Int, startPositionMs: Long) {
+        localQueueSizeAtUpNextEdit = null
+        pendingUpNextEdit = null
+        upNextEditInFlight = false
         loadQueueInternal(queue, startIndex, startPositionMs = startPositionMs)
+    }
+
+    override fun updateUpNext(queue: List<Track>, currentIndex: Int) {
+        if (currentIndex !in queue.indices) return
+        val queuedIds = mutableState.value.queue.mapTo(HashSet()) { it.id }
+        val added = queue.filterNot { it.id in queuedIds }
+        if (added.isNotEmpty()) {
+            val support = added.chromecastQueueSupport()
+            if (!support.isSupported) {
+                mutableState.update { it.copy(message = support.message) }
+                return
+            }
+        }
+        // The idle local player still holds the queue from before casting; don't let
+        // deviceQueueExtension swap it back in over this edit.
+        localQueueSizeAtUpNextEdit = audioPlayer?.state?.value?.queue?.size
+        rememberAppQueue(queue, currentIndex)
+        mutableState.update { it.copy(queue = queue, currentIndex = currentIndex, message = null) }
+        publishCastMediaSessionState()
+        if (upNextEditInFlight) {
+            // Plan against the receiver once the edit before this one has landed.
+            pendingUpNextEdit = AppQueueSnapshot(queue, currentIndex)
+            return
+        }
+        applyUpNextEdit(queue, currentIndex)
+    }
+
+    /**
+     * Swap the receiver's upcoming items for the edited ones with queue remove/insert requests,
+     * leaving the playing item alone so the song doesn't restart. Falls back to reloading the
+     * queue at the current position when the receiver doesn't line up with what was loaded.
+     */
+    private fun applyUpNextEdit(queue: List<Track>, editIndex: Int) {
+        val client = remoteMediaClient()
+        val status = client?.mediaStatus
+        val items = status?.queueItems.orEmpty()
+        val window = activeReceiverQueueWindow
+        val receiverCurrent = status?.currentItemId
+            ?.takeIf { it != MediaQueueItem.INVALID_ITEM_ID }
+            ?.let { itemId -> items.indexOfFirst { it.itemId == itemId } }
+            ?: -1
+        val receiverMatchesWindow = window != null &&
+            items.size == window.tracks.size &&
+            items.indices.all { index ->
+                val media = items[index].media ?: return@all false
+                window.tracks[index].matchesCastMedia(media.toTrack(), media.contentId)
+            }
+        // The receiver may have moved on to the next song since the edit was made.
+        val playing = window?.tracks?.getOrNull(receiverCurrent)
+        val currentIndex = when {
+            playing == null -> editIndex
+            queue[editIndex].id == playing.id -> editIndex
+            else -> queue.indexOfFirst { it.id == playing.id }.takeIf { it >= 0 } ?: editIndex
+        }
+        val plan = if (client != null && window != null && receiverMatchesWindow && pendingHandoff == null) {
+            planReceiverUpNextEdit(
+                windowTracks = window.tracks,
+                receiverItemIds = items.map { it.itemId },
+                receiverCurrentIndex = receiverCurrent,
+                queue = queue,
+                currentIndex = currentIndex,
+                maxTailItems = lastLoadReceiverQueueSize - 1,
+            )
+        } else {
+            null
+        }
+        if (client == null || plan == null) {
+            PhoebeLog.d(TAG) { "up next edit reloads cast queue index=$currentIndex size=${queue.size}" }
+            loadQueueInternal(queue, currentIndex, startPositionMs = mutableState.value.positionMs)
+            return
+        }
+        if (currentIndex != editIndex) rememberAppQueue(queue, currentIndex)
+        activeReceiverQueueWindow = ReceiverQueueWindow(plan.windowStartIndex, plan.windowTracks)
+        if (!plan.changesReceiver) return
+        PhoebeLog.d(TAG) {
+            "up next edit in place remove=${plan.removeItemIds.size} insert=${plan.insertTracks.size} index=$currentIndex"
+        }
+        upNextEditInFlight = true
+        val editId = ++upNextEditSeq
+        val requestId = loadRequestId
+        val fail: (String) -> Unit = { reason ->
+            PhoebeLog.d(TAG) { "up next edit failed: $reason; reloading cast queue" }
+            finishUpNextEdit(editId, requestId, reloadInstead = true)
+        }
+        val insert: () -> Unit = insert@{
+            if (plan.insertTracks.isEmpty()) {
+                finishUpNextEdit(editId, requestId, reloadInstead = false)
+                return@insert
+            }
+            runCatching {
+                client.queueInsertItems(
+                    plan.insertTracks.map { it.toMediaQueueItem() }.toTypedArray(),
+                    MediaQueueItem.INVALID_ITEM_ID,
+                    null as JSONObject?,
+                )
+            }.onFailure { fail("insert rejected: ${it.message}") }
+                .getOrNull()
+                ?.setResultCallback(
+                    ResultCallback { result ->
+                        scope.launch {
+                            if (result.status.isSuccess) {
+                                finishUpNextEdit(editId, requestId, reloadInstead = false)
+                            } else {
+                                fail("insert status=${result.status.statusCode}")
+                            }
+                        }
+                    },
+                )
+        }
+        if (plan.removeItemIds.isEmpty()) {
+            insert()
+            return
+        }
+        runCatching {
+            client.queueRemoveItems(plan.removeItemIds.toIntArray(), null as JSONObject?)
+        }.onFailure { fail("remove rejected: ${it.message}") }
+            .getOrNull()
+            ?.setResultCallback(
+                ResultCallback { result ->
+                    scope.launch {
+                        if (result.status.isSuccess) insert() else fail("remove status=${result.status.statusCode}")
+                    }
+                },
+            )
+    }
+
+    private fun finishUpNextEdit(editId: Long, requestId: Long, reloadInstead: Boolean) {
+        // A session reset or load already abandoned this edit.
+        if (editId != upNextEditSeq || !upNextEditInFlight) return
+        upNextEditInFlight = false
+        val pending = pendingUpNextEdit
+        pendingUpNextEdit = null
+        // A newer load replaced the receiver queue; it already holds the latest songs.
+        if (requestId != loadRequestId || !mutableState.value.isConnected) return
+        val state = mutableState.value
+        when {
+            reloadInstead -> if (state.currentIndex in state.queue.indices) {
+                loadQueueInternal(state.queue, state.currentIndex, startPositionMs = state.positionMs)
+            }
+            pending != null -> applyUpNextEdit(pending.queue, pending.currentIndex)
+        }
     }
 
     private fun loadQueueInternal(
@@ -439,6 +588,9 @@ private class AndroidCastController : CastController {
             reconnectJob?.cancel()
             reconnectJob = null
             appQueueSnapshot = null
+            localQueueSizeAtUpNextEdit = null
+            pendingUpNextEdit = null
+            upNextEditInFlight = false
             activeReceiverQueueWindow = null
             if (pending != null) {
                 restoreLocalPlayback(pending)
@@ -587,6 +739,9 @@ private class AndroidCastController : CastController {
             rememberAppQueue(queue, currentIndex)
         } else if (remoteQueue.isNotEmpty() || remoteTrack != null) {
             appQueueSnapshot = null
+            localQueueSizeAtUpNextEdit = null
+            pendingUpNextEdit = null
+            upNextEditInFlight = false
         }
         val playerState = status?.playerState ?: CAST_PLAYER_STATE_UNKNOWN
         val idleReason = status?.idleReason ?: CAST_IDLE_REASON_NONE
@@ -678,6 +833,15 @@ private class AndroidCastController : CastController {
 
     private fun deviceQueueExtension(rememberedQueue: List<Track>, rememberedIndex: Int): List<Track> {
         val localQueue = audioPlayer?.state?.value?.queue ?: return rememberedQueue
+        val sizeAtEdit = localQueueSizeAtUpNextEdit
+        if (sizeAtEdit != null) {
+            // After an Up Next edit the local queue no longer matches the cast queue, so adopting
+            // it whole would undo the edit. Take only songs it gained since (a Library Mix fill).
+            if (localQueue.size <= sizeAtEdit) return rememberedQueue
+            val knownIds = rememberedQueue.mapTo(HashSet()) { it.id }
+            val gained = localQueue.drop(sizeAtEdit).filter { knownIds.add(it.id) }
+            return if (gained.isEmpty()) rememberedQueue else rememberedQueue + gained
+        }
         val anchor = rememberedQueue.getOrNull(rememberedIndex) ?: return rememberedQueue
         return localQueue.takeIf { queue ->
             queue.size > rememberedQueue.size && queue.getOrNull(rememberedIndex)?.id == anchor.id
@@ -688,6 +852,9 @@ private class AndroidCastController : CastController {
         positionJob?.cancel()
         positionJob = null
         appQueueSnapshot = null
+        localQueueSizeAtUpNextEdit = null
+        pendingUpNextEdit = null
+        upNextEditInFlight = false
         activeReceiverQueueWindow = null
         mediaErrorRetryCount = 0
         mediaErrorTrackId = null
@@ -803,6 +970,9 @@ private class AndroidCastController : CastController {
             if (remoteMediaClient() != null) return@launch
             PhoebeLog.d(TAG) { "cast reconnect timed out; leaving local playback paused" }
             appQueueSnapshot = null
+            localQueueSizeAtUpNextEdit = null
+            pendingUpNextEdit = null
+            upNextEditInFlight = false
             mutableState.update {
                 it.copy(
                     isConnected = false,
@@ -884,6 +1054,9 @@ private class AndroidCastController : CastController {
                 // Same reason as the disconnect path: playback is local again, so the failed
                 // attempt must not anchor the next handoff.
                 appQueueSnapshot = null
+                localQueueSizeAtUpNextEdit = null
+                pendingUpNextEdit = null
+                upNextEditInFlight = false
                 activeReceiverQueueWindow = null
                 restoreLocalPlayback(handoff)
                 mutableState.update {

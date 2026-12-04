@@ -1121,6 +1121,7 @@ class CatalogRepository(
                     .forEach { persistPlaylistTracksAsync(merged, it.id) }
             }
         }
+        refetchChangedRemotePlaylists(currentSession)
     }
 
     private suspend fun lightweightPlexShell(session: PlexSession): CatalogSnapshot {
@@ -1784,6 +1785,7 @@ class CatalogRepository(
             "refreshAggregated complete → ${snapshot.albums.size} albums, " +
                 "${snapshot.tracksByParent.values.sumOf { it.size }} tracks"
         }
+        refetchChangedRemotePlaylists(session)
     }
 
     private suspend fun refreshJellyfinAggregated(session: PlexSession?) {
@@ -3470,6 +3472,10 @@ class CatalogRepository(
                 val adapter = providerRegistry.adapterFor(session)
                 if (adapter != null && !session.isEmbyFamily()) {
                     val existingTracks = mutableCatalog.value.tracksByParent[playlist.id].orEmpty()
+                    // Read before the fetch: if the server changes the playlist mid-fetch, the older
+                    // time is saved and the next sync fetches it again.
+                    val changedAtBeforeFetch =
+                        (mutableCatalog.value.playlists.find { it.id == playlist.id } ?: playlist).changedAt
                     val fetched = try {
                         adapter.playlistTracks(session, playlist.copy(id = playlist.id.removePrefix("$providerPrefix:")))
                     } catch (gone: RemotePlaylistNotFoundException) {
@@ -3495,7 +3501,10 @@ class CatalogRepository(
                         },
                     )
                     publish(next, persist = false)
-                    persistPlaylistTracksAsync(next, playlist.id)
+                    enqueueCatalogDbWrite {
+                        persistPlaylistTracks(next, playlist.id)
+                        rememberPlaylistTracksChangedAt(session, playlist.id, changedAtBeforeFetch)
+                    }
                     return@fetch
                 }
                 val userId = session.userId ?: return@fetch
@@ -3554,6 +3563,42 @@ class CatalogRepository(
         } else {
             fetch()
         }
+    }
+
+    private suspend fun rememberPlaylistTracksChangedAt(session: PlexSession, playlistId: String, changedAt: String?) {
+        if (changedAt == null) return
+        val serverId = session.selectedServer?.id ?: return
+        remoteSyncState.put(
+            RemoteSyncStateStore.playlistScope(session.providerType.catalogPrefix, serverId),
+            mapOf(playlistId to changedAt),
+        )
+    }
+
+    /**
+     * Fetches the songs again for every cached playlist the server has changed since they were saved.
+     * A refresh otherwise refetches only when the song count changes, so an Octo chart that swaps
+     * all 50 songs kept showing its old songs (and their old "Not in library" flags) indefinitely.
+     * A playlist with no saved time counts as changed, so caches saved before this was tracked are
+     * fetched once.
+     */
+    private suspend fun refetchChangedRemotePlaylists(session: PlexSession) {
+        val serverId = session.selectedServer?.id ?: return
+        val prefix = session.providerType.catalogPrefix
+        val snapshot = mutableCatalog.value
+        val serverPlaylists = snapshot.playlists.filter { it.id.startsWith("$prefix:") && it.changedAt != null }
+        if (serverPlaylists.isEmpty()) return
+        val saved = runCatching { remoteSyncState.values(RemoteSyncStateStore.playlistScope(prefix, serverId)) }
+            .getOrElse { error ->
+                if (error is CancellationException) throw error
+                PhoebeLog.d("CatalogRepository") { "playlist change times unavailable: ${error.message}" }
+                return
+            }
+        val changed = serverPlaylists.filter { playlist ->
+            !snapshot.tracksByParent[playlist.id].isNullOrEmpty() && saved[playlist.id] != playlist.changedAt
+        }
+        if (changed.isEmpty()) return
+        PhoebeLog.d("CatalogRepository") { "refetching ${changed.size} playlists changed on the server" }
+        warmPlaylistTracksParallel(session, changed)
     }
 
     suspend fun warmPlaylistTracks(session: PlexSession?) {
