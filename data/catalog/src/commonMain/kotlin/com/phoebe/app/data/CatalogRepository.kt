@@ -1648,7 +1648,7 @@ class CatalogRepository(
                             val shell = subsonicClient.quickCatalogShell(server, username, password)
                             publishNavidromeProgress(
                                 raw = shell,
-                                message = "Indexing Subsonic songs…",
+                                message = "Loading album songs…",
                                 persistProgress = true,
                                 publishShell = true,
                             )
@@ -1686,7 +1686,7 @@ class CatalogRepository(
                                     raw = shell.copy(
                                         tracksByParent = tracksWithLiked,
                                     ),
-                                    message = "Indexing Subsonic songs…",
+                                    message = "Loading album songs…",
                                 )
                             }
                         } else {
@@ -1742,9 +1742,27 @@ class CatalogRepository(
                                         persistTracksByParentWithoutClearingCatalog(prefixedTracks)
                                         remoteSyncState.put(albumScope, fingerprints)
                                     }
+                                    // Show the batch's songs now rather than when the whole sync ends.
+                                    catalogMergeMutex.withLock {
+                                        val cur = mutableCatalog.value
+                                        publish(
+                                            cur.copy(tracksByParent = mergeTrackParents(cur.tracksByParent, prefixedTracks)),
+                                            persist = false,
+                                        )
+                                    }
                                     PhoebeLog.d("CatalogRepository") {
                                         "Subsonic full sync → saved ${tracksByAlbum.size} albums so an interrupted sync can resume"
                                     }
+                                },
+                                onShell = { shell ->
+                                    // Artists, albums and playlists can be browsed while album songs
+                                    // load; an album opened before its songs arrive fetches them itself.
+                                    publishNavidromeProgress(
+                                        raw = shell,
+                                        message = "Loading album songs…",
+                                        persistProgress = true,
+                                        publishShell = true,
+                                    )
                                 },
                             ) { _, loadedAlbums, totalAlbums ->
                                 if (loadedAlbums == 1 || loadedAlbums % 100 == 0 || loadedAlbums == totalAlbums) {
@@ -1766,7 +1784,7 @@ class CatalogRepository(
                             }
                             publishNavidromeProgress(
                                 raw = remoteRaw,
-                                message = "Indexing Subsonic songs…",
+                                message = "Loading album songs…",
                                 persistProgress = true,
                                 publishShell = true,
                             )
@@ -3463,7 +3481,7 @@ class CatalogRepository(
         publishCatalogSyncState(
             mutableCatalogSyncState.value.copy(
                 phase = CatalogSyncPhase.LoadingSongs,
-                message = "Indexing Subsonic songs…",
+                message = "Loading album songs…",
                 detail = "$loadedAlbumPages / $totalAlbumPages albums",
                 loadedAlbums = mutableCatalog.value.albums.size,
                 loadedTracks = mutableCatalog.value.tracksByParent.values.sumOf { it.size },

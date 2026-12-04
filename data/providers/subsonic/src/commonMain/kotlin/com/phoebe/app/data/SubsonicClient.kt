@@ -110,6 +110,9 @@ class SubsonicClient(
      * fingerprint; when it returns tracks, they are used instead of fetching the album again.
      * Stars, ratings and play counts are left out of the fingerprint: they don't change an
      * album's track list, and stars are refreshed from getStarred2 on every sync.
+     *
+     * [onShell] gets the artists, albums and playlists (with Liked Songs as their only tracks)
+     * before any album's tracks are fetched, so the library can be browsed while they load.
      */
     suspend fun buildFullCatalog(
         server: PlexServer,
@@ -119,6 +122,7 @@ class SubsonicClient(
         reusableAlbumTracks: (albumId: String, fingerprint: String, songCount: Int?) -> List<Track>? = { _, _, _ -> null },
         onAlbumsFetched: suspend (tracksByAlbum: Map<String, List<Track>>, fingerprints: Map<String, String>) -> Unit =
             { _, _ -> },
+        onShell: suspend (shell: CatalogSnapshot) -> Unit = {},
         onProgress: suspend (message: String, loadedAlbums: Int, totalAlbums: Int) -> Unit = { _, _, _ -> },
     ): SubsonicFullCatalog {
         onProgress("Loading Subsonic artists…", 0, 0)
@@ -134,7 +138,22 @@ class SubsonicClient(
             reusableAlbumTracks(dto.id, albumFingerprints.getValue(dto.id), dto.songCount)?.let { dto.id to it }
         }.toMap()
         val albumsToFetch = albums.filter { it.id !in reusedTracks }
-        onProgress("Indexing Subsonic songs…", 0, albumsToFetch.size)
+        val likedTracks = starred.tracks
+        val playlists = playlists(server, username, password).withLikedSongs(likedTracks)
+        val starredAlbums = albums
+            .map { album -> if (album.id.removePrefix("navidrome:") in starred.albumIds) album.copy(favorite = true) else album }
+        val starredArtists = artistsFromEndpoint.map { artist ->
+            if (artist.id.removePrefix("navidrome:") in starred.artistIds) artist.copy(favorite = true) else artist
+        }
+        onShell(
+            CatalogSnapshot(
+                artists = mergeArtistsFromAlbums(starredArtists, starredAlbums),
+                albums = starredAlbums,
+                playlists = playlists,
+                tracksByParent = emptyMap<String, List<Track>>().withLikedSongs(likedTracks),
+            ),
+        )
+        onProgress("Loading album songs…", 0, albumsToFetch.size)
         // Hand fetched albums out in batches so the caller can save them as the sync goes: a sync
         // cut short (app frozen in the background, process killed) then resumes from there.
         val unsaved = LinkedHashMap<String, List<Track>>()
@@ -154,7 +173,7 @@ class SubsonicClient(
                 if (unsaved.size >= SubsonicFullSyncSaveBatchAlbums) flushUnsaved()
             },
         ) { loaded, total ->
-            onProgress("Indexing Subsonic songs…", loaded, total)
+            onProgress("Loading album songs…", loaded, total)
         }
         flushUnsaved()
         // Library order, as before, so album track maps read the same either way.
@@ -164,14 +183,7 @@ class SubsonicClient(
         }
         val albumsWithArtwork = enrichAlbumsFromTracks(albums, tracksByAlbum)
             .map { album -> if (album.id.removePrefix("navidrome:") in starred.albumIds) album.copy(favorite = true) else album }
-        val artists = mergeArtistsFromAlbums(
-            artistsFromEndpoint.map { artist ->
-                if (artist.id.removePrefix("navidrome:") in starred.artistIds) artist.copy(favorite = true) else artist
-            },
-            albumsWithArtwork,
-        )
-        val likedTracks = starred.tracks
-        val playlists = playlists(server, username, password).withLikedSongs(likedTracks)
+        val artists = mergeArtistsFromAlbums(starredArtists, albumsWithArtwork)
         val snapshot = CatalogSnapshot(
             artists = artists,
             albums = albumsWithArtwork,

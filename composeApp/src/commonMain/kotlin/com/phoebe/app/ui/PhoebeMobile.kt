@@ -422,17 +422,6 @@ internal fun MobileBrowseShell(
     showBottomChrome: Boolean = true,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    var confirmSignOut by remember { mutableStateOf(false) }
-    if (confirmSignOut) {
-        SignOutConfirmationDialog(
-            serverName = session?.selectedServer?.name,
-            onDismiss = { confirmSignOut = false },
-            onConfirm = {
-                confirmSignOut = false
-                onSignOut()
-            },
-        )
-    }
     var showSmartPlaylistDialog by remember { mutableStateOf(false) }
     if (showSmartPlaylistDialog) {
         SmartPlaylistTemplateDialog(catalog = catalog, onDismiss = { showSmartPlaylistDialog = false })
@@ -708,15 +697,7 @@ internal fun MobileBrowseShell(
                         menuExpanded = false
                     },
                 )
-                if (session?.token?.isNotBlank() == true) {
-                    DropdownMenuItem(
-                        text = { Text("Sign out") },
-                        onClick = {
-                            menuExpanded = false
-                            confirmSignOut = true
-                        },
-                    )
-                } else {
+                if (session?.token?.isNotBlank() != true) {
                     DropdownMenuItem(
                         text = { Text("Sign in") },
                         onClick = {
@@ -761,6 +742,7 @@ internal fun MobileBrowseShell(
                         onLightModeChange = onUseLightAppearanceChange,
                         onDesignChange = onAppearanceDesignChange,
                         onTintChange = onAppearanceTintChange,
+                        onSignOut = onSignOut,
                         onDownloadDirectory = onDownloadDirectory,
                         onDeleteAllDownloads = onDeleteAllDownloads,
                         onDeleteCompletedDownloads = onDeleteCompletedDownloads,

@@ -22,6 +22,8 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 - Sign-in errors are shown as one readable sentence, with provider tooltips on the tiles. *(upstream #235 open)*
 - Jellyfin server discovery results show under the Find servers button. *(upstream #235 open)*
 - Signing out asks for confirmation first. *(upstream #235 open)*
+- The keyboard's Enter key moves from server to username to password, then closes the keyboard.
+- Sign out is a large button at the bottom of Settings > Account, instead of an item in the mobile overflow menu.
 - ~~Jellyfin sign-in works on newer servers (sends the `Authorization` header).~~ ([#227](https://github.com/j-roskopf/Phoebe/pull/227))
 
 ## Settings
@@ -86,6 +88,7 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 - The launch refresh skips the full sync when the server reports no library changes.
 - A full Navidrome sync only fetches new or changed albums.
 - A library sync cut short (screen off, app frozen or killed) resumes when the app is next opened or brought back. A Navidrome Full sync saves its progress every 100 albums, so it only fetches the rest.
+- During a Navidrome Full sync, artists, albums and playlists show as soon as the album list loads, and songs fill in every 100 albums instead of all at the end. The progress reads "Loading album songs…".
 - Subsonic play-history sync is faster (parallel requests, only recently played albums) and shows its progress on refresh.
 
 ## Backup and restore

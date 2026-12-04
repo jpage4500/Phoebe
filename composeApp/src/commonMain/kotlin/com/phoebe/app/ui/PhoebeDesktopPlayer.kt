@@ -955,6 +955,7 @@ internal fun DesktopPlayer(
                                             onLightModeChange = onUseLightAppearanceChange,
                                             onDesignChange = onAppearanceDesignChange,
                                             onTintChange = onAppearanceTintChange,
+                                            onSignOut = onSignOut,
                                             onDownloadDirectory = onDownloadDirectory,
                                             onDeleteAllDownloads = onDeleteAllDownloads,
                                             onDeleteCompletedDownloads = onDeleteCompletedDownloads,
