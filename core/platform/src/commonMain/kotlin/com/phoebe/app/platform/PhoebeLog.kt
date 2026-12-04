@@ -6,29 +6,30 @@ import com.phoebe.app.telemetry.Telemetry
 expect fun isDebugBuild(): Boolean
 
 /**
- * Local platform output is debug-only; telemetry still receives logs when configured.
+ * Local platform output is debug-only unless [DebugLogging] is on; telemetry still receives
+ * logs when configured.
  * Prefer [v] for high-volume traces and [d] for lifecycle / error detail.
  */
 object PhoebeLog {
     fun v(tag: String, message: String) {
-        if (isDebugBuild()) platformLog(tag, message)
+        if (isDebugBuild() || DebugLogging.enabled.value) platformLog(tag, message)
         Telemetry.log(tag, message)
     }
 
     fun v(tag: String, lazyMessage: () -> String) {
         val message = lazyMessage()
-        if (isDebugBuild()) platformLog(tag, message)
+        if (isDebugBuild() || DebugLogging.enabled.value) platformLog(tag, message)
         Telemetry.log(tag, message)
     }
 
     fun d(tag: String, message: String) {
-        if (isDebugBuild()) platformLog(tag, message)
+        if (isDebugBuild() || DebugLogging.enabled.value) platformLog(tag, message)
         Telemetry.log(tag, message)
     }
 
     fun d(tag: String, lazyMessage: () -> String) {
         val message = lazyMessage()
-        if (isDebugBuild()) platformLog(tag, message)
+        if (isDebugBuild() || DebugLogging.enabled.value) platformLog(tag, message)
         Telemetry.log(tag, message)
     }
 }

@@ -200,6 +200,8 @@ class AppDependencies(
 
     companion object {
         suspend fun create(): AppDependencies {
+            // First, so a release build with Settings > Debug logging on logs its own startup.
+            com.phoebe.app.platform.DebugLogging.restore()
             // The gate is built first: the driver has to be wrapped with it at creation, so the
             // seal sits underneath every repository the graph is about to construct.
             val databaseWriteGate = DatabaseWriteGate()

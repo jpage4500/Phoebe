@@ -93,4 +93,5 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 
 ## Developer
 
+- Settings > About has a Debug logging switch so release builds write their logs to logcat. Logs stay on the device.
 - ~~Debug builds skip the startup update check.~~ ([#233](https://github.com/j-roskopf/Phoebe/pull/233))
