@@ -913,8 +913,23 @@ private fun ServerConnectPage(
             .navigationBarsPadding()
             .imePadding(),
     ) {
-        Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             DetailBackButton(onBack = onBack, modifier = Modifier.semantics { contentDescription = "Back" })
+            Text(
+                "Connect to ${provider.tileName()}",
+                color = PhoebeUi.primaryText,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
         }
         Column(
             Modifier
@@ -926,15 +941,7 @@ private fun ServerConnectPage(
         ) {
             Column(Modifier.widthIn(max = 440.dp).fillMaxWidth()) {
                 ProviderLogoBadge(painter = provider.logoPainter(), icon = null, tint = provider.brandColor(), size = 56.dp)
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "Connect to ${provider.tileName()}",
-                    color = PhoebeUi.primaryText,
-                    fontSize = 26.sp,
-                    lineHeight = 31.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(14.dp))
                 Text(
                     provider.connectDescription(),
                     color = PhoebeUi.secondaryText,
