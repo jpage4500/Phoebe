@@ -55,7 +55,7 @@ class PlaybackTransportService(
         val clientState = remoteControlClient.state.value
         if (clientState.isConnected && clientState.sameAccount) {
             serviceScope.launch { remoteControlClient.insertNext(track) }
-        } else {
+        } else if (!editCastUpNext { queue, current -> addToUpNextIn(queue, current, track) }) {
             audioPlayer.addToUpNext(track)
         }
     }
@@ -64,14 +64,34 @@ class PlaybackTransportService(
         val clientState = remoteControlClient.state.value
         if (clientState.isConnected && clientState.sameAccount) {
             serviceScope.launch { remoteControlClient.appendToQueue(tracks) }
-        } else {
+        } else if (!editCastUpNext { queue, current -> appendToQueueIn(queue, current, tracks) }) {
             audioPlayer.appendToQueue(tracks)
         }
     }
 
-    fun moveUpNext(fromIndex: Int, toIndex: Int) = audioPlayer.moveUpNext(fromIndex, toIndex)
+    fun moveUpNext(fromIndex: Int, toIndex: Int) {
+        if (editCastUpNext { queue, current -> moveUpNextIn(queue, current, fromIndex, toIndex) }) return
+        audioPlayer.moveUpNext(fromIndex, toIndex)
+    }
 
-    fun removeUpNext(index: Int) = audioPlayer.removeUpNext(index)
+    fun removeUpNext(index: Int) {
+        if (editCastUpNext { queue, current -> removeUpNextIn(queue, current, index) }) return
+        audioPlayer.removeUpNext(index)
+    }
+
+    /**
+     * While casting, the queue on screen is the speaker's copy, and the local player sits idle
+     * with its own. Editing the local queue left the speaker (and the screen) unchanged and
+     * applied cast-relative indexes to the wrong songs, so send the edit to the speaker instead.
+     * Returns false when nothing is casting, so the caller edits the local queue.
+     */
+    private fun editCastUpNext(edit: (queue: List<Track>, currentIndex: Int) -> EditedQueue?): Boolean {
+        val cast = castController.state.value
+        if (!cast.isPlaybackActive) return false
+        val edited = edit(cast.queue, cast.currentIndex) ?: return true
+        castController.updateUpNext(edited.queue, edited.currentIndex)
+        return true
+    }
 
     fun playTrack(index: Int) {
         val clientState = remoteControlClient.state.value

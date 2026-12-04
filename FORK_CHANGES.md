@@ -69,6 +69,7 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 - Long-press Play All on an album to shuffle it. *(upstream #234 open)*
 - Tighter Song Detail layout. *(upstream #234 open)*
 - Swipe the mobile mini player down to dismiss it while paused.
+- Queue edits while casting reach the Cast device: reordering, removing, Play Next and Add to Queue. On Android the current song keeps playing.
 - Playback recovers when a VPN (such as Tailscale) is slow to wake: longer timeouts while a VPN is active, and a retry when a stream stalls.
 - ~~Shuffle works when tapping a song or while casting.~~ ([#233](https://github.com/j-roskopf/Phoebe/pull/233))
 - ~~Navidrome artist radio and Keep Playing suggestions.~~ ([#228](https://github.com/j-roskopf/Phoebe/pull/228))
