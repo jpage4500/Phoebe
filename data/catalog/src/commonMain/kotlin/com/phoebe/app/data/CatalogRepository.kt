@@ -722,8 +722,7 @@ class CatalogRepository(
         trace.mark("restoreCachedCatalog start", CatalogSyncStepKind.Other)
         mutableCatalogSyncState.value = CatalogSyncState(
             phase = CatalogSyncPhase.RestoringCache,
-            message = "Restoring library from disk…",
-            detail = "Reading cached artists, albums, and playlists",
+            message = "Restoring library…",
             blocking = false,
         )
         try {
@@ -961,13 +960,12 @@ class CatalogRepository(
                     popCatalogRefreshing()
                     foregroundRefreshing = false
                 }
-                val artistCount = reconciledSnapshot.artists.size
                 val albumCount = metadataMerged.albums.size
                 val playlistCount = reconciledSnapshot.playlists.size
                 mutableCatalogSyncState.value = CatalogSyncState(
                     phase = CatalogSyncPhase.LoadingSongs,
                     message = if (backgroundRefresh) "Updating library…" else "Indexing songs…",
-                    detail = "$artistCount artists, $albumCount albums, $playlistCount playlists",
+                    detail = "${formatSyncCount(albumCount)} albums",
                     loadedAlbums = albumCount,
                     loadedTracks = reconciledSnapshot.tracksByParent.values.sumOf { it.size },
                     totalPlaylists = playlistCount,
@@ -1015,7 +1013,7 @@ class CatalogRepository(
                 mutableCatalogSyncState.value = mutableCatalogSyncState.value.copy(
                     phase = CatalogSyncPhase.FinishingArtwork,
                     message = "Finalizing artwork…",
-                    detail = "Matching album and artist artwork",
+                    detail = null,
                     loadedAlbums = mutableCatalog.value.albums.size,
                     loadedTracks = mutableCatalog.value.tracksByParent.values.sumOf { it.size },
                     blocking = false,
@@ -1724,9 +1722,12 @@ class CatalogRepository(
                                 username = username,
                                 password = password,
                                 reusableAlbumTracks = { albumId, fingerprint, songCount ->
+                                    // songCount counts library songs only; Octo's getAlbum also lists
+                                    // songs not in the library yet (isExternal), so leave those out.
                                     cachedTracks["$remotePrefix:$albumId"]?.takeIf { cached ->
                                         savedAlbumFingerprints[albumId] == fingerprint &&
-                                            songCount != null && songCount > 0 && cached.size == songCount
+                                            songCount != null && songCount > 0 &&
+                                            cached.count { !it.isExternal } == songCount
                                     }
                                 },
                                 onAlbumsFetched = { tracksByAlbum, fingerprints ->
@@ -2767,13 +2768,12 @@ class CatalogRepository(
         mutableCatalog.value = snapshot
         enqueueCatalogDbWrite { persistCatalogShell(snapshot) }
         if (!updateSyncState) return
-        val artistCount = snapshot.artists.size
         val albumCount = snapshot.albums.size
         val playlistCount = snapshot.playlists.size
         mutableCatalogSyncState.value = CatalogSyncState(
             phase = CatalogSyncPhase.LoadingLibrary,
             message = message,
-            detail = "$artistCount artists · $albumCount albums · $playlistCount playlists",
+            detail = "${formatSyncCount(albumCount)} albums",
             loadedAlbums = albumCount,
             loadedTracks = snapshot.tracksByParent.values.sumOf { it.size },
             totalPlaylists = playlistCount,
@@ -3731,11 +3731,7 @@ class CatalogRepository(
                 message = "Loading playlist tracks…",
                 totalPlaylists = total,
                 warmedPlaylists = 0,
-                detail = if (total == 1) {
-                    playlists.first().title
-                } else {
-                    "Starting with ${playlists.first().title}"
-                },
+                detail = "0 / $total playlists",
             )
         }
         try {
@@ -3751,7 +3747,7 @@ class CatalogRepository(
                                 publishCatalogSyncState(
                                     mutableCatalogSyncState.value.copy(
                                         message = "Loading playlist tracks…",
-                                        detail = "${playlist.title} · $nextIndex of $total",
+                                        detail = "$nextIndex / $total playlists",
                                         progress = (nextIndex - 1).toFloat() / total.coerceAtLeast(1),
                                     ),
                                 )
@@ -3786,7 +3782,7 @@ class CatalogRepository(
                                 publishCatalogSyncState(
                                     mutableCatalogSyncState.value.copy(
                                         warmedPlaylists = warmed,
-                                        detail = "${playlist.title} · $warmed of $total",
+                                        detail = "$warmed / $total playlists",
                                         progress = warmed.toFloat() / total.coerceAtLeast(1),
                                     ),
                                 )

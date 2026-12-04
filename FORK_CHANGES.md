@@ -10,7 +10,7 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 
 ## Fork builds and releases
 
-- Android and desktop builds are published to this fork's Releases whenever a PR is merged. A failed platform can be re-run on its own.
+- Android, Windows and Linux builds are published to this fork's Releases whenever a PR is merged. A failed platform can be re-run on its own. macOS is built only when the workflow is run by hand, because GitHub often has no Mac runner free.
 - Android and desktop apps are named **Phoebe+**, and desktop update checks point at this fork's releases.
 - Fork builds don't report crashes to upstream's Sentry project.
 - Script to build a release's macOS DMG locally.
@@ -87,8 +87,9 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 
 - The launch refresh skips the full sync when the server reports no library changes.
 - A full Navidrome sync only fetches new or changed albums.
-- A library sync cut short (screen off, app frozen or killed) resumes when the app is next opened or brought back. A Navidrome Full sync saves its progress every 100 albums, so it only fetches the rest.
+- A library sync cut short (screen off, app frozen or killed) resumes when the app is next opened or brought back. A Navidrome Full sync saves its progress every 100 albums, so it only fetches the rest. If the network drops mid-sync, the albums fetched so far are still saved, and a resumed sync's progress counts on from where it stopped.
 - During a Navidrome Full sync, artists, albums and playlists show as soon as the album list loads, and songs fill in every 100 albums instead of all at the end. The progress reads "Loading album songs…".
+- The library loading strip uses short messages, with counts such as "168 / 830 albums" on the same line when they fit.
 - Subsonic play-history sync is faster (parallel requests, only recently played albums) and shows its progress on refresh.
 
 ## Backup and restore

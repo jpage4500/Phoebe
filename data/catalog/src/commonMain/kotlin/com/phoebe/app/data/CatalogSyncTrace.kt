@@ -118,20 +118,8 @@ internal fun metadataFetchProgress(
         if (artistsDone) add("$artistCount artists")
         if (playlistsDone) add("$playlistCount playlists")
     }
-    val waiting = buildList {
-        if (!albumsDone) add("albums")
-        if (!artistsDone) add("artists")
-        if (!playlistsDone) add("playlists")
-    }
-    val message = when (waiting.size) {
-        0 -> "Loaded library metadata"
-        1 -> "Fetching ${waiting.single()}…"
-        else -> "Fetching ${waiting.joinToString(", ")}…"
-    }
-    val detail = when {
-        done.isEmpty() -> "From your Plex server"
-        waiting.isEmpty() -> done.joinToString(" · ")
-        else -> "${done.joinToString(" · ")} · waiting for ${waiting.joinToString(", ")}"
-    }
+    // Short enough to share one line with the detail in the loading strip.
+    val message = if (albumsDone && artistsDone && playlistsDone) "Library loaded" else "Loading library…"
+    val detail = done.takeIf { it.isNotEmpty() }?.joinToString(" · ")
     return MetadataFetchProgress(message = message, detail = detail)
 }

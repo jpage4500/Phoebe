@@ -22,8 +22,10 @@ import io.ktor.client.request.get
 import io.ktor.client.request.parameter
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.async
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -153,7 +155,9 @@ class SubsonicClient(
                 tracksByParent = emptyMap<String, List<Track>>().withLikedSongs(likedTracks),
             ),
         )
-        onProgress("Loading album songs…", 0, albumsToFetch.size)
+        // Progress counts reused albums as done, so a resumed sync carries on from where the last
+        // one stopped instead of counting the remaining albums up from zero.
+        onProgress("Loading album songs…", reusedTracks.size, albums.size)
         // Hand fetched albums out in batches so the caller can save them as the sync goes: a sync
         // cut short (app frozen in the background, process killed) then resumes from there.
         val unsaved = LinkedHashMap<String, List<Track>>()
@@ -162,18 +166,25 @@ class SubsonicClient(
             onAlbumsFetched(unsaved.toMap(), unsaved.keys.associateWith { albumFingerprints.getValue(it) })
             unsaved.clear()
         }
-        val fetchedTracks = albumTracksParallel(
-            server = server,
-            albums = albumsToFetch,
-            username = username,
-            password = password,
-            albumsById = albumsById,
-            onChunk = { chunk ->
-                unsaved.putAll(chunk)
-                if (unsaved.size >= SubsonicFullSyncSaveBatchAlbums) flushUnsaved()
-            },
-        ) { loaded, total ->
-            onProgress("Loading album songs…", loaded, total)
+        val fetchedTracks = try {
+            albumTracksParallel(
+                server = server,
+                albums = albumsToFetch,
+                username = username,
+                password = password,
+                albumsById = albumsById,
+                onChunk = { chunk ->
+                    unsaved.putAll(chunk)
+                    if (unsaved.size >= SubsonicFullSyncSaveBatchAlbums) flushUnsaved()
+                },
+            ) { loaded, _ ->
+                onProgress("Loading album songs…", reusedTracks.size + loaded, albums.size)
+            }
+        } catch (error: Throwable) {
+            // A request cut off (network dropped with the screen off) fails the sync; keep the
+            // albums fetched since the last batch so the next run doesn't fetch them again.
+            withContext(NonCancellable) { runCatching { flushUnsaved() } }
+            throw error
         }
         flushUnsaved()
         // Library order, as before, so album track maps read the same either way.
