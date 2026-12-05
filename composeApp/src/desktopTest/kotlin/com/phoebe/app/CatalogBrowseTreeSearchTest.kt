@@ -184,7 +184,7 @@ class CatalogBrowseTreeSearchTest {
         db.catalogQueries.upsertAlbum("album-quiet", "Quiet Hours", "Signal Garden", 2025, null, 0, null, null, null, null, null, 0)
         db.catalogQueries.upsertAlbum("album-bright", "Moonwink", "Solar Choir", 2024, null, 1, null, null, null, null, null, 0)
         db.catalogQueries.upsertAlbum("album-stankonia", "Stankonia", "OutKast", 2000, null, 2, null, null, null, null, null, 0)
-        db.catalogQueries.upsertPlaylist("playlist-night", "Night Drive", 2, null, null, 0, null, 0)
+        db.catalogQueries.upsertPlaylist("playlist-night", "Night Drive", 2, null, null, 0, null, 0, null, null)
         upsertTrack(
             db = db,
             id = "track-moon",

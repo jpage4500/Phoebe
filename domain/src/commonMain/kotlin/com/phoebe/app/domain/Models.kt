@@ -276,6 +276,10 @@ data class Playlist(
      * them, since a chart playlist can swap every song while its count stays the same.
      */
     val changedAt: String? = null,
+    /** When the playlist was created, if the provider reports it (epoch ms). */
+    val createdAtMs: Long? = null,
+    /** When the playlist was last changed, if the provider reports it (epoch ms). */
+    val updatedAtMs: Long? = null,
 ) {
     fun isSmartPlaylist(): Boolean = id.startsWith(SmartPlaylist.IdPrefix)
 }
@@ -1041,6 +1045,29 @@ private fun Track.sortValue(field: FilterField, context: TrackFilterContext): St
         FilterField.Provider,
         -> ""
     }.lowercase()
+
+/** Orders for the Playlists screen. Play counts are kept by Phoebe, not read from the server. */
+@Serializable
+enum class PlaylistSortBy(val label: String, val defaultAscending: Boolean) {
+    Name("Name", true),
+    LastUpdated("Last updated", false),
+    DateCreated("Date created", false),
+    RecentlyPlayed("Recently played", false),
+    MostPlayed("Most played", false),
+}
+
+@Serializable
+data class PlaylistSortPreferences(
+    val sortBy: PlaylistSortBy = PlaylistSortBy.Name,
+    val ascending: Boolean = true,
+)
+
+/** How often and how recently a playlist was started in Phoebe. */
+@Serializable
+data class PlaylistPlayStats(
+    val playCount: Int = 0,
+    val lastPlayedMs: Long = 0L,
+)
 
 @Serializable
 enum class LibrarySortBy {

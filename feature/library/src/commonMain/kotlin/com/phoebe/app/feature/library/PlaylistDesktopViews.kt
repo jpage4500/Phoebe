@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.phoebe.app.data.filterPlaylistsByQuery
+import com.phoebe.app.data.sortPlaylistsForLibrary
 import com.phoebe.app.data.filterTracksByQuery
 import com.phoebe.app.data.sortTracksForLibrary
 import com.phoebe.app.domain.CatalogSnapshot
@@ -147,6 +148,7 @@ fun PlaylistsDesktopView(
             searchPillModifier = searchPillModifier,
         ) {
             SmartPlaylistCreateButton(onClick = { showSmartPlaylistDialog = true })
+            PlaylistSortMenuButton()
         }
         PlaylistsDesktopContent(
             playlists = playlistActions.playlists,
@@ -336,9 +338,12 @@ private fun PlaylistsDesktopContent(
     onShufflePlaylist: (Playlist) -> Unit,
 ) {
     var visiblePlaylists by remember { mutableStateOf<List<Playlist>?>(null) }
-    LaunchedEffect(playlists, searchQuery) {
+    val playlistActions = LocalPlaylistActions.current
+    val sort = playlistActions.sort
+    val playStats = playlistActions.playStats
+    LaunchedEffect(playlists, searchQuery, sort, playStats) {
         visiblePlaylists = withContext(Dispatchers.Default) {
-            filterPlaylistsByQuery(playlists, searchQuery)
+            filterPlaylistsByQuery(sortPlaylistsForLibrary(playlists, sort.sortBy, sort.ascending, playStats), searchQuery)
         }
     }
     val preparedVisiblePlaylists = visiblePlaylists

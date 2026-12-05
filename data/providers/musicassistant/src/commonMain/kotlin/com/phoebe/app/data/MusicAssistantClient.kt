@@ -450,6 +450,7 @@ private data class MaMediaItem(
     val year: Int? = null,
     @SerialName("date_added") val dateAdded: String? = null,
     @SerialName("timestamp_added") val timestampAdded: Long? = null,
+    @SerialName("timestamp_modified") val timestampModified: Long? = null,
     val image: MaImage? = null,
     val metadata: MaMetadata? = null,
     val artists: List<MaMediaItem>? = null,
@@ -507,6 +508,8 @@ private fun MaMediaItem.toPlaylist(server: PlexServer): Playlist =
         key = uri,
         thumbUrl = artworkUrl(server),
         favorite = favorite == true,
+        createdAtMs = timestampAdded?.let { it * 1000L },
+        updatedAtMs = timestampModified?.let { it * 1000L },
     )
 
 private fun MaMediaItem.toTrack(server: PlexServer): Track {

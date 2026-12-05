@@ -1378,7 +1378,7 @@ fun LibraryFilterOptionsMenuItems(
 }
 
 @Composable
-private fun OrderMenuItem(
+internal fun OrderMenuItem(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,

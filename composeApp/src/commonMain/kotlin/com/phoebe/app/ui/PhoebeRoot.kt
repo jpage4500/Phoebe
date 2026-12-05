@@ -443,6 +443,8 @@ private fun PhoebeRootStateHolder(
     val libraryUi by state.libraryUi.collectAsState()
     val appSettings by state.appSettings.collectAsState()
     val smartPlaylists by state.smartPlaylists.collectAsState()
+    val playlistSort by state.playlistSort.collectAsState()
+    val playlistPlayStats by state.playlistPlayStats.collectAsState()
     val savedSearches by state.savedSearches.collectAsState()
     val listenBrainzFeedbackTarget by state.listenBrainzFeedbackTarget.collectAsState()
     val radioNowPlaying by state.radioNowPlaying.collectAsState()
@@ -1292,7 +1294,7 @@ private fun PhoebeRootStateHolder(
     var metadataEditorTrack by remember { mutableStateOf<Track?>(null) }
     val catalogActionsKey = catalogHomeMetadataKey to catalog.playlists.size
     val sessionKey = session?.selectedServer?.id to session?.selectedLibrary?.key
-    val playlistActions = remember(catalogActionsKey, sessionKey, mediaSources.localFolders, smartPlaylists) {
+    val playlistActions = remember(catalogActionsKey, sessionKey, mediaSources.localFolders, smartPlaylists, playlistSort, playlistPlayStats) {
         val plexReady = session.supportsRemotePlaylists()
         val localReady = mediaSources.localFolders.any { it.enabled }
         val providerType = session?.providerType
@@ -1332,6 +1334,10 @@ private fun PhoebeRootStateHolder(
             onDuplicateSmartPlaylist = { playlist -> state.duplicateSmartPlaylist(playlist) },
             onSetSmartPlaylistEnabled = { playlist, enabled -> state.setSmartPlaylistEnabled(playlist, enabled) },
             onDeleteSmartPlaylist = { playlist -> state.deleteSmartPlaylist(playlist) },
+            sort = playlistSort,
+            playStats = playlistPlayStats,
+            onSortBy = { sortBy -> state.setPlaylistSortBy(sortBy) },
+            onSortAscending = { ascending -> state.setPlaylistSortAscending(ascending) },
         )
     }
     val likedTracksKey = if (trackHeavySectionsEnabled) catalogTrackIndexKey else -1L

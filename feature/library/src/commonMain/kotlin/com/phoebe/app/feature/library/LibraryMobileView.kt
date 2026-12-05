@@ -58,6 +58,7 @@ import com.phoebe.app.data.catalogTracksForAlbum
 import com.phoebe.app.data.filterAlbumsByQuery
 import com.phoebe.app.data.filterArtistsByQuery
 import com.phoebe.app.data.filterPlaylistsByQuery
+import com.phoebe.app.data.sortPlaylistsForLibrary
 import com.phoebe.app.data.filterTracksByQuery
 import com.phoebe.app.data.sortAlbumsForLibrary
 import com.phoebe.app.data.sortArtistsForLibrary
@@ -1645,7 +1646,9 @@ fun PlaylistsMobileView(
     val favoriteActions = LocalFavoriteActions.current
     val playlists = playlistActions.playlists
     var visiblePlaylistsResult by remember { mutableStateOf<List<Playlist>?>(null) }
-    LaunchedEffect(playlists, searchQuery, favoritesOnly, favoriteActions.catalog) {
+    val sort = playlistActions.sort
+    val playStats = playlistActions.playStats
+    LaunchedEffect(playlists, searchQuery, favoritesOnly, favoriteActions.catalog, sort, playStats) {
         visiblePlaylistsResult = withContext(Dispatchers.Default) {
             val source = if (favoritesOnly) {
                 // Liked Songs is the favorites playlist, so it stays pinned while filtering.
@@ -1653,7 +1656,7 @@ fun PlaylistsMobileView(
             } else {
                 playlists
             }
-            filterPlaylistsByQuery(source, searchQuery)
+            filterPlaylistsByQuery(sortPlaylistsForLibrary(source, sort.sortBy, sort.ascending, playStats), searchQuery)
         }
     }
     val preparedVisiblePlaylists = visiblePlaylistsResult

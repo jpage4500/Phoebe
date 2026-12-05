@@ -942,6 +942,8 @@ class CatalogRepositoryRefreshDesktopTest {
                 0,
                 null,
                 0,
+                null,
+                null,
             )
             db.catalogQueries.upsertTrack(
                 id = "plex:t1",
@@ -1030,7 +1032,7 @@ class CatalogRepositoryRefreshDesktopTest {
         db.transaction {
             db.catalogQueries.upsertArtist("plex:artist1", "Old Artist", null, 1, 0, 0, null, null, null, null, null, 0)
             db.catalogQueries.upsertAlbum("plex:a1", "Old Album", "Old Artist", null, null, 0, null, null, null, null, null, 0)
-            db.catalogQueries.upsertPlaylist("plex:p1", "Old Playlist", 1, "/playlists/p1/items", null, 0, null, 0)
+            db.catalogQueries.upsertPlaylist("plex:p1", "Old Playlist", 1, "/playlists/p1/items", null, 0, null, 0, null, null)
         }
         val playlistsStarted = CompletableDeferred<Unit>()
         val releasePlaylists = CompletableDeferred<Unit>()
@@ -1796,7 +1798,7 @@ class CatalogRepositoryRefreshDesktopTest {
         val (db, d) = newInMemoryPhoebeDatabase()
         driver = d
         db.transaction {
-            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 2, "/playlists/p1/items", null, 0, null, 0)
+            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 2, "/playlists/p1/items", null, 0, null, 0, null, null)
             db.catalogQueries.upsertTrack(
                 id = "plex:t1",
                 title = "Cached Playlist Song",
@@ -1923,7 +1925,7 @@ class CatalogRepositoryRefreshDesktopTest {
         db.transaction {
             db.catalogQueries.upsertArtist("plex:artist-1", "Artist One", null, 1, 0, 0, null, null, null, null, null, 0)
             db.catalogQueries.upsertAlbum("plex:a1", "Album One", "Artist One", null, null, 0, null, null, null, null, null, 0)
-            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 1, "/playlists/p1/items", null, 0, null, 0)
+            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 1, "/playlists/p1/items", null, 0, null, 0, null, null)
         }
         val engine = MockEngine { respond("", HttpStatusCode.NotFound) }
         val http = testHttpClient(engine)
@@ -1964,7 +1966,7 @@ class CatalogRepositoryRefreshDesktopTest {
         db.transaction {
             db.catalogQueries.upsertArtist("plex:artist-1", "Artist One", null, 1, 0, 0, null, null, null, null, null, 0)
             db.catalogQueries.upsertAlbum("plex:a1", "Album One", "Artist One", null, null, 0, null, null, null, null, null, 0)
-            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 1, "/playlists/p1/items", null, 0, null, 0)
+            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 1, "/playlists/p1/items", null, 0, null, 0, null, null)
             db.catalogQueries.upsertTrack(
                 id = "plex:t1",
                 title = "Resolved Song",
@@ -2020,7 +2022,7 @@ class CatalogRepositoryRefreshDesktopTest {
         val (db, d) = newInMemoryPhoebeDatabase()
         driver = d
         db.transaction {
-            db.catalogQueries.upsertPlaylist("plex:liked-songs", "Liked Songs", 0, null, null, 0, null, 0)
+            db.catalogQueries.upsertPlaylist("plex:liked-songs", "Liked Songs", 0, null, null, 0, null, 0, null, null)
         }
         val engine = MockEngine { respond("", HttpStatusCode.NotFound) }
         val http = testHttpClient(engine)
@@ -2070,7 +2072,7 @@ class CatalogRepositoryRefreshDesktopTest {
         db.transaction {
             db.catalogQueries.upsertArtist("plex:artist-1", "Artist One", null, 1, 0, 0, null, null, null, null, null, 0)
             db.catalogQueries.upsertAlbum("plex:a1", "Album One", "Artist One", null, null, 0, null, null, null, null, null, 0)
-            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 1, "/playlists/p1/items", null, 0, null, 0)
+            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 1, "/playlists/p1/items", null, 0, null, 0, null, null)
         }
         val engine = MockEngine { respond("", HttpStatusCode.NotFound) }
         val http = testHttpClient(engine)
@@ -2166,6 +2168,8 @@ class CatalogRepositoryRefreshDesktopTest {
                 0,
                 null,
                 0,
+                null,
+                null,
             )
         }
         var playlistFetches = 0
@@ -2206,7 +2210,7 @@ class CatalogRepositoryRefreshDesktopTest {
         db.transaction {
             db.catalogQueries.upsertArtist("plex:artist-1", "Artist One", null, 1, 0, 0, null, null, null, null, null, 0)
             db.catalogQueries.upsertAlbum("plex:a1", "Album One", "Artist One", null, null, 0, null, null, null, null, null, 0)
-            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 0, null, null, 0, null, 0)
+            db.catalogQueries.upsertPlaylist("plex:p1", "Playlist One", 0, null, null, 0, null, 0, null, null)
         }
         val engine = MockEngine { respond("", HttpStatusCode.NotFound) }
         val http = testHttpClient(engine)

@@ -13,6 +13,9 @@ import com.phoebe.app.domain.DownloadItem
 import com.phoebe.app.domain.DownloadState
 import com.phoebe.app.domain.DownloadStatusEvent
 import com.phoebe.app.domain.Playlist
+import com.phoebe.app.domain.PlaylistPlayStats
+import com.phoebe.app.domain.PlaylistSortBy
+import com.phoebe.app.domain.PlaylistSortPreferences
 import com.phoebe.app.domain.SmartPlaylist
 import com.phoebe.app.domain.SmartPlaylistTemplate
 import com.phoebe.app.domain.Track
@@ -288,6 +291,11 @@ data class PlaylistActions(
     val onDuplicateSmartPlaylist: (SmartPlaylist) -> Unit = {},
     val onSetSmartPlaylistEnabled: (SmartPlaylist, Boolean) -> Unit = { _, _ -> },
     val onDeleteSmartPlaylist: (SmartPlaylist) -> Unit = {},
+    /** The order the user picked for the Playlists screen, and Phoebe's own playlist play counts. */
+    val sort: PlaylistSortPreferences = PlaylistSortPreferences(),
+    val playStats: Map<String, PlaylistPlayStats> = emptyMap(),
+    val onSortBy: (PlaylistSortBy) -> Unit = {},
+    val onSortAscending: (Boolean) -> Unit = {},
 )
 
 val LocalPlaylistActions = compositionLocalOf { PlaylistActions() }

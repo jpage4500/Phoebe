@@ -1119,6 +1119,8 @@ private data class JellyfinItemDto(
     val ProductionYear: Int? = null,
     val RunTimeTicks: Long? = null,
     val DateCreated: String? = null,
+    /** Folders and playlists: when an item was last added to them. */
+    val DateLastMediaAdded: String? = null,
     val Genres: List<String>? = null,
     val Path: String? = null,
     val MediaSources: List<JellyfinMediaSource>? = null,
@@ -1259,6 +1261,8 @@ private fun JellyfinItemDto.toPlaylist(server: PlexServer, token: String): Playl
         thumbUrl = primaryImageUrl(server, token),
         rating = UserData?.Rating.toStarRating(),
         favorite = UserData?.IsFavorite == true,
+        createdAtMs = DateCreated.toEpochMillisOrNull(),
+        updatedAtMs = DateLastMediaAdded.toEpochMillisOrNull(),
     )
 
 private fun JellyfinItemDto.primaryImageUrl(server: PlexServer, token: String, itemId: String = Id): String? =
