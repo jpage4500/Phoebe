@@ -1,5 +1,6 @@
 package com.phoebe.app.ui
 
+import com.phoebe.app.feature.library.LibraryFilterTab
 import com.phoebe.app.feature.library.*
 import com.phoebe.app.feature.radio.RadioRouteMode
 import androidx.compose.animation.AnimatedContent
@@ -214,6 +215,7 @@ import com.phoebe.app.feature.home.RecentlyAddedRouteActions
 import com.phoebe.app.feature.home.RecentlyAddedRouteState
 import com.phoebe.app.feature.home.personalMix
 import com.phoebe.app.feature.home.personalMixIdentityKey
+import com.phoebe.app.feature.home.HomeFavoritesSort
 import com.phoebe.app.feature.home.rememberHomeFeatureState
 import com.phoebe.app.feature.lyrics.LyricsRoute
 import com.phoebe.app.feature.lyrics.LyricsRouteState
@@ -443,6 +445,8 @@ private fun PhoebeRootStateHolder(
     val libraryUi by state.libraryUi.collectAsState()
     val appSettings by state.appSettings.collectAsState()
     val smartPlaylists by state.smartPlaylists.collectAsState()
+    val playlistSort by state.playlistSort.collectAsState()
+    val playlistPlayStats by state.playlistPlayStats.collectAsState()
     val savedSearches by state.savedSearches.collectAsState()
     val listenBrainzFeedbackTarget by state.listenBrainzFeedbackTarget.collectAsState()
     val radioNowPlaying by state.radioNowPlaying.collectAsState()
@@ -876,6 +880,19 @@ private fun PhoebeRootStateHolder(
     LaunchedEffect(lastPlayedByTrack) {
         nowMs = currentTimeMs()
     }
+    val homeFavoritesSort = remember(libraryUi, playlistSort, playlistPlayStats) {
+        val artistUi = libraryUi.forTab(LibraryFilterTab.Artists.name)
+        val albumUi = libraryUi.forTab(LibraryFilterTab.Albums.name)
+        HomeFavoritesSort(
+            artistSortBy = artistUi.sortBy,
+            artistAscending = artistUi.ascending,
+            albumSortBy = albumUi.sortBy,
+            albumAscending = albumUi.ascending,
+            playlistSort = playlistSort,
+            // Only the play-based orders read the counts; otherwise a play needn't rebuild Home.
+            playlistPlayStats = if (playlistSort.sortBy.usesPlayStats) playlistPlayStats else emptyMap(),
+        )
+    }
     val homeFeatureState = rememberHomeFeatureState(
         catalog = catalog,
         catalogCacheRestored = catalogCacheRestored,
@@ -884,6 +901,7 @@ private fun PhoebeRootStateHolder(
         trackHeavySectionsEnabled = trackHeavySectionsEnabled,
         nowMs = nowMs,
         resolveTracksByIds = state::resolveTracksByIds,
+        favoritesSort = homeFavoritesSort,
     )
     val homeUiState = homeFeatureState.uiState
     val mostPlayedResolving = homeFeatureState.mostPlayedResolving
@@ -1292,7 +1310,7 @@ private fun PhoebeRootStateHolder(
     var metadataEditorTrack by remember { mutableStateOf<Track?>(null) }
     val catalogActionsKey = catalogHomeMetadataKey to catalog.playlists.size
     val sessionKey = session?.selectedServer?.id to session?.selectedLibrary?.key
-    val playlistActions = remember(catalogActionsKey, sessionKey, mediaSources.localFolders, smartPlaylists) {
+    val playlistActions = remember(catalogActionsKey, sessionKey, mediaSources.localFolders, smartPlaylists, playlistSort, playlistPlayStats) {
         val plexReady = session.supportsRemotePlaylists()
         val localReady = mediaSources.localFolders.any { it.enabled }
         val providerType = session?.providerType
@@ -1332,6 +1350,10 @@ private fun PhoebeRootStateHolder(
             onDuplicateSmartPlaylist = { playlist -> state.duplicateSmartPlaylist(playlist) },
             onSetSmartPlaylistEnabled = { playlist, enabled -> state.setSmartPlaylistEnabled(playlist, enabled) },
             onDeleteSmartPlaylist = { playlist -> state.deleteSmartPlaylist(playlist) },
+            sort = playlistSort,
+            playStats = playlistPlayStats,
+            onSortBy = { sortBy -> state.setPlaylistSortBy(sortBy) },
+            onSortAscending = { ascending -> state.setPlaylistSortAscending(ascending) },
         )
     }
     val likedTracksKey = if (trackHeavySectionsEnabled) catalogTrackIndexKey else -1L

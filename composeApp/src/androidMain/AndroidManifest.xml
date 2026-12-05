@@ -44,6 +44,15 @@
             android:name=".updates.AndroidUpdateInstallReceiver"
             android:exported="false" />
 
+        <!-- Lets a Bluetooth/headset play button restart PlaybackService after the process was killed. -->
+        <receiver
+            android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

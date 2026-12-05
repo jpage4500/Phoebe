@@ -2,9 +2,13 @@
 
 package com.phoebe.app.player
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
@@ -13,14 +17,17 @@ import androidx.media3.common.Player
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
 import com.phoebe.app.AndroidContextHolder
 import com.phoebe.app.domain.AudioAnalysisSource
 import com.phoebe.app.domain.EqualizerProfile
+import com.phoebe.app.domain.PlayerState
 import com.phoebe.app.domain.RepeatMode
 import com.phoebe.app.domain.Track
 import com.phoebe.app.platform.PhoebeLog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,6 +68,10 @@ object AndroidAudioPlayerHolder {
     fun ensureConnected() {
         player.ensureConnected()
     }
+
+    /** See [AndroidAudioPlayer.playbackResumption]. Creates the player in a process started for it. */
+    internal suspend fun playbackResumption(): MediaSession.MediaItemsWithStartPosition? =
+        player.playbackResumption()
 }
 
 private data class PendingControllerTarget(
@@ -186,6 +197,17 @@ class AndroidAudioPlayer(
     private var pendingPlatformSeek: PendingPlatformSeek? = null
     private var pendingPlatformQueueRebase: PendingPlatformQueueRebase? = null
     private var androidGaplessPrepareGeneration = -1
+    private val savedQueueStore by lazy { SavedPlaybackQueueStore(appContext) }
+    private val savedQueueRestored = CompletableDeferred<Unit>()
+    /**
+     * Play generation whose queue is on screen but not yet on the platform player: a queue
+     * restored after a restart, or one handed to the media session for playback resumption.
+     */
+    private var awaitingPlatformLoadGeneration = -1
+    private var savedQueueRef: List<Track>? = null
+    private var savedQueueWindow: IntRange? = null
+    private var savedQueueWriteJob: Job? = null
+    private var savedPositionKey: Triple<Int, String, Long>? = null
 
     private val controllerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -245,6 +267,11 @@ class AndroidAudioPlayer(
         AndroidPlaybackBridge.onLocalMediaSessionPause = { pause() }
         AndroidPlaybackBridge.onLocalMediaSessionSeekTo = { positionMs -> seekTo(positionMs) }
         scope.launch { ensureController() }
+        registerAudioBecomingNoisyReceiver()
+        scope.launch {
+            restoreSavedQueueFromDisk()
+            state.collect(::persistPlaybackState)
+        }
         scope.launch {
             var lastTrackId: String? = null
             state.collect { playerState ->
@@ -263,6 +290,131 @@ class AndroidAudioPlayer(
         } else {
             scope.launch { syncFromController() }
         }
+    }
+
+    /**
+     * Pause when headphones are unplugged or Bluetooth audio (such as a car) disconnects, so the
+     * song doesn't carry on out of the phone speaker. Handled here rather than only by the session
+     * player, because after a crossfade the audible player is one this class owns. A cast keeps
+     * playing: it doesn't use the phone's audio output.
+     */
+    private fun registerAudioBecomingNoisyReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+                scope.launch { pauseForAudioBecomingNoisy() }
+            }
+        }
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(receiver, filter)
+            }
+        }.onFailure { error -> PhoebeLog.d(TAG) { "noisy receiver not registered: ${error.message}" } }
+    }
+
+    private fun pauseForAudioBecomingNoisy() {
+        if (AndroidPlaybackBridge.isCastActive?.invoke() == true) return
+        val current = state.value
+        if (!current.isPlaying && !current.isBuffering) return
+        PhoebeLog.d(TAG) { "audio output disconnected; pausing" }
+        // Same path as the pause button, so the queue, playhead and play intent stay in step.
+        togglePlayPause()
+    }
+
+    /**
+     * Put back the queue saved before the process was last killed, paused where it was, so the
+     * app opens on it and a Bluetooth play button can resume it.
+     */
+    private suspend fun restoreSavedQueueFromDisk() {
+        try {
+            val saved = runCatching { withContext(Dispatchers.IO) { savedQueueStore.load() } }
+                .onFailure { error -> PhoebeLog.d(TAG) { "saved queue unreadable: ${error.message}" } }
+                .getOrNull()
+                ?: return
+            // Android Auto may already be playing its own pick in this process; leave it alone.
+            if ((AndroidPlaybackBridge.servicePlayer?.mediaItemCount ?: 0) > 0) return
+            if (restoreSavedQueue(saved.tracks, saved.currentIndex, saved.positionMs)) {
+                awaitingPlatformLoadGeneration = activePlayGeneration
+                PhoebeLog.d(TAG) {
+                    "restored saved queue size=${saved.tracks.size} index=${saved.currentIndex} positionMs=${saved.positionMs}"
+                }
+            }
+        } finally {
+            savedQueueRestored.complete(Unit)
+        }
+    }
+
+    private fun persistPlaybackState(playerState: PlayerState) {
+        val queue = playerState.queue
+        val index = playerState.currentIndex
+        if (queue.isEmpty() || index !in queue.indices) {
+            // Only forget a saved queue when one was showing and got cleared, not while the
+            // process starts up empty.
+            if (savedQueueRef.isNullOrEmpty()) return
+            savedQueueRef = queue
+            savedQueueWindow = null
+            savedPositionKey = null
+            savedQueueWriteJob?.cancel()
+            savedQueueWriteJob = scope.launch(Dispatchers.IO) { runCatching { savedQueueStore.clear() } }
+            return
+        }
+        val window = savedQueueWindow
+        if (queue !== savedQueueRef || window == null || index !in window) {
+            val nextWindow = savedQueueWindow(queue.size, index)
+            val tracks = queue.subList(nextWindow.first, nextWindow.last + 1).toList()
+            savedQueueRef = queue
+            savedQueueWindow = nextWindow
+            savedQueueWriteJob?.cancel()
+            savedQueueWriteJob = scope.launch(Dispatchers.IO) {
+                // Edits often come in bursts (Keep Playing appends, drag reorders).
+                delay(SavedQueueWriteDelayMs)
+                runCatching { savedQueueStore.saveQueue(tracks, nextWindow.first) }
+                    .onFailure { error -> PhoebeLog.d(TAG) { "saving queue failed: ${error.message}" } }
+            }
+        }
+        val track = queue[index]
+        val positionKey = Triple(index, track.id, playerState.positionMs / SavedPositionStepMs)
+        if (positionKey == savedPositionKey) return
+        savedPositionKey = positionKey
+        savedQueueStore.savePosition(index, track.id, playerState.positionMs.coerceAtLeast(0L))
+    }
+
+    /**
+     * What the media session should play when a Bluetooth or headset play button, or the
+     * system's resume control, finds the session player empty: the current queue (restored from
+     * disk after a restart) from where it was paused. Null when there is nothing to resume.
+     *
+     * Media3 also asks at boot only to show the last song in the system media controls, so this
+     * must not start anything itself. [syncFromController] takes the queue as loaded once the
+     * player actually holds it.
+     */
+    internal suspend fun playbackResumption(): MediaSession.MediaItemsWithStartPosition? {
+        savedQueueRestored.await()
+        val current = state.value
+        val index = current.currentIndex
+        if (index !in current.queue.indices) return null
+        val track = current.queue[index]
+        val positionMs = if (track.id.startsWith("radio:")) 0L else current.positionMs.coerceAtLeast(0L)
+        val windowEnd = platformQueueWindowEndExclusive(index, current.queue.size, current.repeat)
+        val windowTracks = current.queue.subList(index, windowEnd).withDownloadedLocalUris()
+        val items = runCatching {
+            windowTracks.map { playbackMediaItem(it, inAppPlayback = true) }.requireBoundUris()
+        }.getOrElse { error ->
+            PhoebeLog.d(TAG) { "playback resumption skipped: ${error.message}" }
+            return null
+        }
+        loadedPlatformQueue = LoadedPlatformQueue(
+            queueIds = current.queue.map { it.id },
+            firstAppIndex = index,
+            itemCount = windowTracks.size,
+        )
+        holdQueueOnInfrastructureFailure = false
+        awaitingPlatformLoadGeneration = activePlayGeneration
+        PhoebeLog.d(TAG) { "playback resumption index=$index positionMs=$positionMs items=${items.size}" }
+        return MediaSession.MediaItemsWithStartPosition(items, 0, positionMs)
     }
 
     suspend fun releaseForTests() {
@@ -1290,6 +1442,12 @@ class AndroidAudioPlayer(
         if (!isPlayRequestCurrent(generation)) return
         if (crossfadePlayer != null && crossfadeOwnedTrackId != null) return
         val player = activeLocalPlayer() ?: return
+        if (awaitingPlatformLoadGeneration == generation) {
+            // An empty player's zero position would wipe the restored playhead.
+            if (player.mediaItemCount == 0) return
+            awaitingPlatformLoadGeneration = -1
+            adoptPlatformLoadedQueue(generation)
+        }
         val controllerPosition = player.currentPosition.coerceAtLeast(0L)
         val durationMs = player.duration.coerceAtLeast(0L)
         val crossfadeTransitionActive = crossfadeIncomingPlayer != null && crossfadeGeneration == generation
@@ -1869,6 +2027,10 @@ class AndroidAudioPlayer(
         }
 
     private companion object {
+        const val TAG = "AndroidAudioPlayer"
+        const val SavedQueueWriteDelayMs = 500L
+        /** Save the playhead at most this often while playing. */
+        const val SavedPositionStepMs = 5_000L
         const val PlaybackBufferingTimeoutMs = 9_000L
         const val AutoplayStartRetryMs = 2_000L
         const val MaxStreamRetryCount = 2

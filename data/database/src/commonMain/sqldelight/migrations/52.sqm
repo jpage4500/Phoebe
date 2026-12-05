@@ -1,0 +1,3 @@
+-- Playlist dates from the server, so the Playlists screen can sort by last updated or created.
+ALTER TABLE PlaylistRow ADD COLUMN createdAtMs INTEGER;
+ALTER TABLE PlaylistRow ADD COLUMN updatedAtMs INTEGER;

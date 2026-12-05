@@ -3555,12 +3555,17 @@ class CatalogRepository(
      * Always refetches a playlist's track list from Plex (ignoring any cached entry) and
      * publishes the result. Used by [refreshAggregated] to reconcile playlists that grew
      * externally, and by [tracksForPlaylist] when the cache is empty.
+     *
+     * Returns the fetched songs, or null when nothing was fetched (no server or session). Callers
+     * that need the songs should use this rather than re-reading the catalog, which a sync running
+     * at the same time may have replaced.
      */
     private suspend fun refetchPlaylistTracksFromPlex(
         session: PlexSession?,
         playlist: Playlist,
         showRefreshing: Boolean = true,
-    ) {
+    ): List<Track>? {
+        var fetchedTracks: List<Track>? = null
         val fetch: suspend () -> Unit = fetch@{
             val providerPrefix = session?.providerType?.catalogPrefix
             if (session != null && providerPrefix != null && playlist.id.startsWith("$providerPrefix:") && !session.isPlex()) {
@@ -3586,18 +3591,8 @@ class CatalogRepository(
                         .map { it.withProviderPrefix(providerPrefix) }
                         .let { preserveTrackDateAdded(existingTracks, it) }
                         .let { preservePrependedPlaylistAdditions(playlist.id, it) }
-                    val next = mutableCatalog.value.copy(
-                        tracksByParent = mutableCatalog.value.tracksByParent + (playlist.id to tracks),
-                        playlists = mutableCatalog.value.playlists.map { p ->
-                            if (p.id == playlist.id) {
-                                p.copy(
-                                    trackCount = tracks.size,
-                                    thumbUrl = p.thumbUrl ?: tracks.firstNotNullOfOrNull { it.thumbUrl },
-                                )
-                            } else p
-                        },
-                    )
-                    publish(next, persist = false)
+                    val next = publishFetchedPlaylistTracks(playlist.id, tracks)
+                    fetchedTracks = tracks
                     enqueueCatalogDbWrite {
                         persistPlaylistTracks(next, playlist.id)
                         rememberPlaylistTracksChangedAt(session, playlist.id, changedAtBeforeFetch)
@@ -3618,18 +3613,8 @@ class CatalogRepository(
                     .map { it.withProviderPrefix(providerPrefix) }
                     .let { preserveTrackDateAdded(existingTracks, it) }
                     .let { preservePrependedPlaylistAdditions(playlist.id, it) }
-                val next = mutableCatalog.value.copy(
-                    tracksByParent = mutableCatalog.value.tracksByParent + (playlist.id to tracks),
-                    playlists = mutableCatalog.value.playlists.map { p ->
-                        if (p.id == playlist.id) {
-                            p.copy(
-                                trackCount = tracks.size,
-                                thumbUrl = p.thumbUrl ?: tracks.firstNotNullOfOrNull { it.thumbUrl },
-                            )
-                        } else p
-                    },
-                )
-                publish(next, persist = false)
+                val next = publishFetchedPlaylistTracks(playlist.id, tracks)
+                fetchedTracks = tracks
                 persistPlaylistTracksAsync(next, playlist.id)
                 return@fetch
             }
@@ -3641,18 +3626,8 @@ class CatalogRepository(
                 .map { it.withPlexPrefix() }
                 .let { preserveTrackDateAdded(existingTracks, it) }
                 .let { preservePrependedPlaylistAdditions(playlist.id, it) }
-            val next = mutableCatalog.value.copy(
-                tracksByParent = mutableCatalog.value.tracksByParent + (playlist.id to tracks),
-                playlists = mutableCatalog.value.playlists.map { p ->
-                        if (p.id == playlist.id) {
-                            p.copy(
-                                trackCount = tracks.size,
-                                thumbUrl = p.thumbUrl ?: tracks.firstNotNullOfOrNull { it.thumbUrl },
-                            )
-                        } else p
-                    },
-            )
-            publish(next, persist = false)
+            val next = publishFetchedPlaylistTracks(playlist.id, tracks)
+            fetchedTracks = tracks
             persistPlaylistTracksAsync(next, playlist.id)
         }
         if (showRefreshing) {
@@ -3660,7 +3635,31 @@ class CatalogRepository(
         } else {
             fetch()
         }
+        return fetchedTracks
     }
+
+    /**
+     * Puts a playlist's freshly fetched songs into the in-memory catalog. Holds [catalogMergeMutex]
+     * so a concurrent writer (play-history sync publishing song batches right after a full sync)
+     * can't overwrite the catalog with a copy taken before these songs were added.
+     */
+    private suspend fun publishFetchedPlaylistTracks(playlistId: String, tracks: List<Track>): CatalogSnapshot =
+        catalogMergeMutex.withLock {
+            val current = mutableCatalog.value
+            val next = current.copy(
+                tracksByParent = current.tracksByParent + (playlistId to tracks),
+                playlists = current.playlists.map { p ->
+                    if (p.id == playlistId) {
+                        p.copy(
+                            trackCount = tracks.size,
+                            thumbUrl = p.thumbUrl ?: tracks.firstNotNullOfOrNull { it.thumbUrl },
+                        )
+                    } else p
+                },
+            )
+            publish(next, persist = false)
+            next
+        }
 
     private suspend fun rememberPlaylistTracksChangedAt(session: PlexSession, playlistId: String, changedAt: String?) {
         if (changedAt == null) return
@@ -5373,7 +5372,7 @@ class CatalogRepository(
             pushTracksLoading(playlist.id)
             return try {
                 refetchPlaylistTracksFromPlex(session, playlist, showRefreshing = false)
-                mutableCatalog.value.tracksByParent[playlist.id].orEmpty()
+                    ?: mutableCatalog.value.tracksByParent[playlist.id].orEmpty()
             } finally {
                 popTracksLoading(playlist.id)
             }
@@ -5424,7 +5423,7 @@ class CatalogRepository(
         pushTracksLoading(playlist.id)
         return try {
             refetchPlaylistTracksFromPlex(session, playlistMeta, showRefreshing = false)
-            mutableCatalog.value.tracksByParent[playlist.id].orEmpty()
+                ?: mutableCatalog.value.tracksByParent[playlist.id].orEmpty()
         } finally {
             popTracksLoading(playlist.id)
         }
@@ -5909,7 +5908,8 @@ class CatalogRepository(
         if (cleanTitle.isEmpty()) return null
         if (initialTracks.any { !it.canAddToLocalPlaylist() }) return null
         val id = "$LOCAL_PLAYLIST_ID_PREFIX${(Random.nextLong() and Long.MAX_VALUE).toString(16)}"
-        val playlist = Playlist(id = id, title = cleanTitle, trackCount = initialTracks.size)
+        val nowMs = currentTimeMs()
+        val playlist = Playlist(id = id, title = cleanTitle, trackCount = initialTracks.size, createdAtMs = nowMs, updatedAtMs = nowMs)
         val snapshot = mutableCatalog.value
         publish(
             snapshot.copy(
@@ -8337,6 +8337,8 @@ class CatalogRepository(
                     sortKey = index.toLong(),
                     rating = playlist.rating?.toDouble(),
                     favorite = playlist.favorite.toDb(),
+                    createdAtMs = playlist.createdAtMs,
+                    updatedAtMs = playlist.updatedAtMs,
                 )
             }
             snapshot.collectionTags.forEach { tag ->
@@ -8590,6 +8592,8 @@ class CatalogRepository(
                 id = smart.id,
                 title = smart.title,
                 trackCount = smartTracksByParent[smart.id].orEmpty().size,
+                createdAtMs = smart.createdAtMs,
+                updatedAtMs = smart.updatedAtMs,
             )
         }
         return base.copy(
@@ -8690,6 +8694,8 @@ class CatalogRepository(
                 sortKey = sortKey.toLong(),
                 rating = playlist.rating?.toDouble(),
                 favorite = playlist.favorite.toDb(),
+                createdAtMs = playlist.createdAtMs,
+                updatedAtMs = playlist.updatedAtMs,
             )
             tracks.forEach { track ->
                 database.catalogQueries.upsertTrack(
@@ -8984,6 +8990,8 @@ class CatalogRepository(
                     sortKey = index.toLong(),
                     rating = playlist.rating?.toDouble(),
                     favorite = playlist.favorite.toDb(),
+                    createdAtMs = playlist.createdAtMs,
+                    updatedAtMs = playlist.updatedAtMs,
                 )
             }
             val uniqueTracks = snapshot.tracksByParent.values.flatten().distinctBy { it.id }
@@ -9113,6 +9121,8 @@ class CatalogRepository(
                 thumbUrl = it.thumbUrl,
                 rating = it.rating?.toFloat(),
                 favorite = it.favorite.toBool(),
+                createdAtMs = it.createdAtMs,
+                updatedAtMs = it.updatedAtMs,
             )
         }
         return CatalogSnapshot(

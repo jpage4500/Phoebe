@@ -368,6 +368,8 @@ class PlexClient private constructor(
                 key = it.key,
                 thumbUrl = thumb?.let { t -> storedPlexAsset(t) },
                 rating = it.userRating.toStarRating(),
+                createdAtMs = it.addedAt?.times(1000),
+                updatedAtMs = it.updatedAt?.times(1000),
             )
         }
     }

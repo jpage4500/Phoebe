@@ -28,6 +28,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 val NavidromeAllMusicLibrary = MusicLibrary("all", "All Music")
 
@@ -500,6 +502,8 @@ class SubsonicClient(
                 thumbUrl = it.coverArt?.let { cover -> coverArtUrl(server.uri, username, password, cover) },
                 favorite = false,
                 changedAt = it.changed,
+                createdAtMs = it.created.isoToEpochMsOrNull(),
+                updatedAtMs = it.changed.isoToEpochMsOrNull(),
             )
         }
     }
@@ -1160,9 +1164,14 @@ private data class SubsonicPlaylistDto(
     val name: String,
     val songCount: Int? = null,
     val coverArt: String? = null,
+    val created: String? = null,
     val changed: String? = null,
     val entry: List<SubsonicSongDto> = emptyList(),
 )
+
+@OptIn(ExperimentalTime::class)
+private fun String?.isoToEpochMsOrNull(): Long? =
+    this?.takeIf { it.isNotBlank() }?.let { runCatching { Instant.parse(it).toEpochMilliseconds() }.getOrNull() }
 
 private fun mergeArtistsFromAlbums(artists: List<Artist>, albums: List<Album>): List<Artist> {
     if (albums.isEmpty()) return artists

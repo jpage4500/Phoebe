@@ -37,6 +37,7 @@ import com.phoebe.app.feature.library.LibraryRouteActions
 import com.phoebe.app.feature.library.LibraryRouteState
 import com.phoebe.app.feature.library.LibraryViewMode
 import com.phoebe.app.feature.library.PlaylistCreateMenuItems
+import com.phoebe.app.feature.library.PlaylistSortMenuItems
 import com.phoebe.app.feature.library.PlaylistsMobileRoute
 import com.phoebe.app.feature.library.PlaylistsRouteActions
 import com.phoebe.app.feature.library.PlaylistsRouteState
@@ -584,6 +585,7 @@ internal fun MobileBrowseShell(
                     )
                 }
                 if (section == BrowseSection.Playlists && selectedPlaylistId == null) {
+                    PlaylistSortMenuItems(onDismiss = { menuExpanded = false })
                     PlaylistCreateMenuItems(
                         onCreateSmartPlaylist = { showSmartPlaylistDialog = true },
                         onDismiss = { menuExpanded = false },

@@ -8,6 +8,7 @@ import com.phoebe.app.data.CatalogSyncService
 import com.phoebe.app.data.DownloadService
 import com.phoebe.app.data.ImportExportService
 import com.phoebe.app.data.LibraryPreferencesService
+import com.phoebe.app.data.PlaylistPreferencesRepository
 import com.phoebe.app.data.LibraryUiRepository
 import com.phoebe.app.data.JellyfinPlayHistorySyncer
 import com.phoebe.app.data.LastFmAccountRepository
@@ -73,6 +74,7 @@ class AppDependencies(
     val downloadService: DownloadService,
     val libraryUiRepository: LibraryUiRepository,
     val libraryPreferencesService: LibraryPreferencesService,
+    val playlistPreferencesRepository: PlaylistPreferencesRepository,
     val lyricsRepository: LyricsRepository,
     val musicBrainzRepository: MusicBrainzRepository,
     val playHistoryRepository: PlayHistoryRepository,
@@ -173,12 +175,14 @@ class AppDependencies(
             databaseWriteGate.withWrite {
                 privilegedDatabase.clearAllAppData(clearPlayHistory = true)
             }
-            listOf("session.json", "catalog.json", "media_sources.json", "library_ui_prefs.json", "library_view_mode.txt", "library_tab_prefs.json").forEach {
+            listOf("session.json", "catalog.json", "media_sources.json", "library_ui_prefs.json", "library_view_mode.txt", "library_tab_prefs.json",
+                PlaylistPreferencesRepository.SortFile, PlaylistPreferencesRepository.PlayStatsFile).forEach {
                 platformStorage.delete(it)
             }
             catalogRepository.clearInMemoryCatalog()
             mediaSourcesRepository.clearInMemoryState()
             libraryUiRepository.resetInMemoryState()
+            playlistPreferencesRepository.resetInMemoryState()
             radioRepository.resetInMemoryState()
             appSettingsRepository.resetInMemoryState()
             userArtifactsRepository.resetInMemoryState()
@@ -231,6 +235,7 @@ class AppDependencies(
                 downloadService = services.downloadService,
                 libraryUiRepository = services.libraryUiRepository,
                 libraryPreferencesService = services.libraryPreferencesService,
+                playlistPreferencesRepository = services.playlistPreferencesRepository,
                 lyricsRepository = services.lyricsRepository,
                 musicBrainzRepository = services.musicBrainzRepository,
                 playHistoryRepository = services.playHistoryRepository,

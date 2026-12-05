@@ -5,6 +5,8 @@ import com.phoebe.app.domain.Artist
 import com.phoebe.app.domain.CatalogSnapshot
 import com.phoebe.app.domain.LibrarySortBy
 import com.phoebe.app.domain.Playlist
+import com.phoebe.app.domain.PlaylistPlayStats
+import com.phoebe.app.domain.PlaylistSortBy
 import com.phoebe.app.domain.Track
 import com.phoebe.app.domain.isLikedSongsPlaylist
 
@@ -12,8 +14,13 @@ fun sortArtistsForLibrary(
     catalog: CatalogSnapshot,
     sortBy: LibrarySortBy,
     ascending: Boolean,
+): List<Artist> = sortArtistsForLibrary(catalog.artists, sortBy, ascending)
+
+fun sortArtistsForLibrary(
+    artists: List<Artist>,
+    sortBy: LibrarySortBy,
+    ascending: Boolean,
 ): List<Artist> {
-    val artists = catalog.artists
     if (sortBy == LibrarySortBy.DateAdded) {
         return artists.sortedWith(
             if (ascending) compareBy<Artist>({ it.dateAddedMs ?: Long.MAX_VALUE }, { it.title.lowercase() })
@@ -89,6 +96,48 @@ fun sortTracksForLibrary(
             else compareByDescending(String.CASE_INSENSITIVE_ORDER) { it.title },
         )
     }
+
+/**
+ * Orders playlists for the Playlists screen. Name keeps smart playlists ahead of the rest, as the
+ * list always has; the other orders mix every kind. A playlist with no value for the chosen order
+ * (no server date, never played in Phoebe) goes after the rest, A-Z, whichever way the order runs.
+ */
+fun sortPlaylistsForLibrary(
+    playlists: List<Playlist>,
+    sortBy: PlaylistSortBy,
+    ascending: Boolean,
+    playStats: Map<String, PlaylistPlayStats> = emptyMap(),
+): List<Playlist> {
+    val byTitle = compareBy(String.CASE_INSENSITIVE_ORDER) { it: Playlist -> it.title }
+    if (sortBy == PlaylistSortBy.Name) {
+        return playlists.sortedWith(
+            compareByDescending<Playlist> { it.isSmartPlaylist() }
+                .then(if (ascending) byTitle else byTitle.reversed()),
+        )
+    }
+    val key: (Playlist) -> Long? = when (sortBy) {
+        PlaylistSortBy.LastUpdated -> { p -> p.updatedAtMs ?: p.createdAtMs }
+        PlaylistSortBy.DateCreated -> { p -> p.createdAtMs }
+        PlaylistSortBy.RecentlyPlayed -> { p -> playStats[p.id]?.lastPlayedMs?.takeIf { it > 0 } }
+        PlaylistSortBy.MostPlayed -> { p -> playStats[p.id]?.playCount?.takeIf { it > 0 }?.toLong() }
+        PlaylistSortBy.Name -> { _ -> null }
+    }
+    val (known, unknown) = playlists.partition { key(it) != null }
+    val byKey = compareBy<Playlist> { key(it) }
+    val sortedKnown = known.sortedWith(
+        // Ties in play count fall back to the most recently played.
+        (if (ascending) byKey else byKey.reversed())
+            .then(
+                if (sortBy == PlaylistSortBy.MostPlayed) {
+                    compareByDescending { playStats[it.id]?.lastPlayedMs ?: 0L }
+                } else {
+                    Comparator { _, _ -> 0 }
+                },
+            )
+            .then(byTitle),
+    )
+    return sortedKnown + unknown.sortedWith(byTitle)
+}
 
 /** Filter a list of tracks by a free-form search query against title/artist/album. */
 fun filterTracksByQuery(tracks: List<Track>, query: String): List<Track> {

@@ -21,6 +21,9 @@ import com.phoebe.app.domain.JellyfinSyncMode
 import com.phoebe.app.domain.JellyfinLibraryPageKind
 import com.phoebe.app.domain.LibraryColumnVisibility
 import com.phoebe.app.domain.LibrarySortBy
+import com.phoebe.app.domain.PlaylistPlayStats
+import com.phoebe.app.domain.PlaylistSortBy
+import com.phoebe.app.domain.PlaylistSortPreferences
 import com.phoebe.app.feature.library.LibraryFilterTab
 import com.phoebe.app.domain.LibraryTab
 import com.phoebe.app.domain.LyricsLoadState
@@ -295,6 +298,8 @@ class AppState(
             ),
         )
     val libraryUi = dependencies.libraryUiRepository.preferences
+    val playlistSort: StateFlow<PlaylistSortPreferences> = dependencies.playlistPreferencesRepository.sort
+    val playlistPlayStats: StateFlow<Map<String, PlaylistPlayStats>> = dependencies.playlistPreferencesRepository.playStats
     val radioDirectory: StateFlow<RadioDirectoryState> = dependencies.radioRepository.state
     private val mutableRadioNowPlaying = MutableStateFlow<RadioNowPlayingMetadata?>(null)
     val radioNowPlaying: StateFlow<RadioNowPlayingMetadata?> = mutableRadioNowPlaying.asStateFlow()
@@ -618,6 +623,7 @@ class AppState(
                 setVolume(restoredSettings.savedVolume)
             }
             dependencies.libraryUiRepository.restore()
+            dependencies.playlistPreferencesRepository.restore()
             dependencies.radioRepository.restore()
             dependencies.searchHistoryRepository.restore()
             dependencies.audioPlayer.setCrossfadeDurationMs(appSettings.value.crossfadeSeconds * 1_000L)
@@ -1846,8 +1852,12 @@ class AppState(
         }
     }
 
+    /**
+     * Fetches the songs of every server playlist that has none saved yet, so playing or shuffling
+     * one doesn't wait on the network. Runs on phones too: a playlist is fetched once, and after
+     * that only when the server reports it changed (see CatalogRepository.refetchChangedRemotePlaylists).
+     */
     private fun warmPlaylistTracksInBackground() {
-        if (!isDesktopPlatform()) return
         scope.launch {
             runCatching {
                 dependencies.catalogSyncService.warmPlaylistTracks(session.value)
@@ -3048,14 +3058,19 @@ class AppState(
     }
 
     fun playPlaylistShuffled(playlist: Playlist) = scope.launch {
+        PhoebeLog.d("AppState") { "shuffle playlist '${playlist.title}' requested" }
         val tracks = runCatching {
             dependencies.catalogRepository.tracksForPlaylist(session.value, playlist)
         }.getOrElse { error ->
-            mutableMessage.value = error.message ?: "Couldn't load ${playlist.title}."
+            if (error is CancellationException) throw error
+            PhoebeLog.d("AppState") { "shuffle playlist '${playlist.title}' failed: ${error.logDetail()}" }
+            // The plain message isn't shown on phones, so a failed long-press looked like nothing happened.
+            surfaceTransientNotice(error.message ?: "Couldn't load ${playlist.title}.")
             return@launch
         }
         if (tracks.isEmpty()) {
-            mutableMessage.value = "${playlist.title} has no songs to shuffle."
+            PhoebeLog.d("AppState") { "shuffle playlist '${playlist.title}' found no songs" }
+            surfaceTransientNotice("${playlist.title} has no songs to shuffle.")
             return@launch
         }
         val shuffledTracks = tracks.shuffled()
@@ -3433,6 +3448,23 @@ class AppState(
         clearShuffle: Boolean = false,
         preserveQueueContext: Boolean = false,
     ): Boolean {
+        val started = startTracks(tracks, index, collectionMixSeed, queueOrigin, shuffleEnabled, clearShuffle, preserveQueueContext)
+        // Playlist play counts are kept here since servers don't report them (Playlists > Most played).
+        if (started && !preserveQueueContext && queueOrigin is PlaybackQueueOrigin.Playlist) {
+            scope.launch { dependencies.playlistPreferencesRepository.recordPlay(queueOrigin.id, currentTimeMs()) }
+        }
+        return started
+    }
+
+    private fun startTracks(
+        tracks: List<Track>,
+        index: Int,
+        collectionMixSeed: CollectionMixSeed?,
+        queueOrigin: PlaybackQueueOrigin?,
+        shuffleEnabled: Boolean,
+        clearShuffle: Boolean,
+        preserveQueueContext: Boolean,
+    ): Boolean {
         cancelLibraryRadioFill()
         collectionMixGeneration++
         mutableSongRadioUndo.value = null
@@ -3793,6 +3825,14 @@ class AppState(
 
     fun setLibrarySortAscending(tab: LibraryFilterTab, ascending: Boolean) = scope.launch {
         dependencies.libraryPreferencesService.setAscending(tab.name, ascending)
+    }
+
+    fun setPlaylistSortBy(sortBy: PlaylistSortBy) = scope.launch {
+        dependencies.playlistPreferencesRepository.setSortBy(sortBy)
+    }
+
+    fun setPlaylistSortAscending(ascending: Boolean) = scope.launch {
+        dependencies.playlistPreferencesRepository.setAscending(ascending)
     }
 
     fun setLibraryColumns(columns: LibraryColumnVisibility) {

@@ -23,6 +23,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.phoebe.app.data.ArtworkOriginHolder
 import com.phoebe.app.domain.Track
 import com.phoebe.app.platform.PhoebeLog
@@ -269,6 +270,36 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        /**
+         * A Bluetooth, headset or car play button, or the system's resume control, found nothing
+         * loaded, typically because Android killed the process while playback was paused. Hand
+         * back the saved queue from where it stopped. Failing leaves Media3 to play as asked,
+         * which with an empty player does nothing.
+         */
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaItemsWithStartPosition> {
+            PhoebeLog.d(TAG) { "onPlaybackResumption package=${controller.packageName}" }
+            val future = SettableFuture.create<MediaItemsWithStartPosition>()
+            // Main thread: this adopts state on the in-app player.
+            serviceScope.launch {
+                // A process started by the button has no app dependencies yet; they install the
+                // lookup that plays downloaded songs from their files.
+                runCatching { AndroidPlaybackRuntime.ensureInstalledNow() }
+                runCatching { AndroidAudioPlayerHolder.playbackResumption() }
+                    .onSuccess { resumed ->
+                        if (resumed != null) {
+                            future.set(resumed)
+                        } else {
+                            future.setException(IllegalStateException("No saved queue to resume."))
+                        }
+                    }
+                    .onFailure(future::setException)
+            }
+            return future
+        }
+
         override fun onSetMediaItems(
             mediaSession: MediaSession,
             controller: MediaSession.ControllerInfo,
@@ -342,6 +373,9 @@ class PlaybackService : MediaLibraryService() {
         setMediaNotificationProvider(notificationProvider)
         val player = AndroidPlaybackDiagnostics.newPlayerBuilder(this, PlaybackEnginePath.Media3)
             .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus= */ true)
+            // Pause when headphones or Bluetooth disconnect. AndroidAudioPlayer also does, for its
+            // own crossfade players; this covers Android Auto playing without the app's player.
+            .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
             .also { it.applyPhoebeAudioOffloadPreference() }

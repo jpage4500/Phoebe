@@ -13,6 +13,7 @@ import com.phoebe.app.data.CatalogSyncService
 import com.phoebe.app.data.DownloadService
 import com.phoebe.app.data.ImportExportService
 import com.phoebe.app.data.LibraryPreferencesService
+import com.phoebe.app.data.PlaylistPreferencesRepository
 import com.phoebe.app.data.LibraryUiRepository
 import com.phoebe.app.data.LastFmAccountRepository
 import com.phoebe.app.data.LastFmClient
@@ -114,6 +115,7 @@ data class AppGraphServices(
     val downloadService: DownloadService,
     val libraryUiRepository: LibraryUiRepository,
     val libraryPreferencesService: LibraryPreferencesService,
+    val playlistPreferencesRepository: PlaylistPreferencesRepository,
     val lyricsRepository: LyricsRepository,
     val musicBrainzRepository: MusicBrainzRepository,
     val playHistoryRepository: PlayHistoryRepository,
@@ -181,6 +183,7 @@ interface AppGraphContributions {
     val downloadService: DownloadService
     val libraryUiRepository: LibraryUiRepository
     val libraryPreferencesService: LibraryPreferencesService
+    val playlistPreferencesRepository: PlaylistPreferencesRepository
     val lyricsRepository: LyricsRepository
     val musicBrainzRepository: MusicBrainzRepository
     val playHistoryRepository: PlayHistoryRepository
@@ -247,6 +250,7 @@ interface AppGraphProviders {
         downloadService: DownloadService,
         libraryUiRepository: LibraryUiRepository,
         libraryPreferencesService: LibraryPreferencesService,
+        playlistPreferencesRepository: PlaylistPreferencesRepository,
         lyricsRepository: LyricsRepository,
         musicBrainzRepository: MusicBrainzRepository,
         playHistoryRepository: PlayHistoryRepository,
@@ -298,6 +302,7 @@ interface AppGraphProviders {
             downloadService = downloadService,
             libraryUiRepository = libraryUiRepository,
             libraryPreferencesService = libraryPreferencesService,
+            playlistPreferencesRepository = playlistPreferencesRepository,
             lyricsRepository = lyricsRepository,
             musicBrainzRepository = musicBrainzRepository,
             playHistoryRepository = playHistoryRepository,
