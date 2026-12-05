@@ -1846,8 +1846,12 @@ class AppState(
         }
     }
 
+    /**
+     * Fetches the songs of every server playlist that has none saved yet, so playing or shuffling
+     * one doesn't wait on the network. Runs on phones too: a playlist is fetched once, and after
+     * that only when the server reports it changed (see CatalogRepository.refetchChangedRemotePlaylists).
+     */
     private fun warmPlaylistTracksInBackground() {
-        if (!isDesktopPlatform()) return
         scope.launch {
             runCatching {
                 dependencies.catalogSyncService.warmPlaylistTracks(session.value)
@@ -3048,14 +3052,19 @@ class AppState(
     }
 
     fun playPlaylistShuffled(playlist: Playlist) = scope.launch {
+        PhoebeLog.d("AppState") { "shuffle playlist '${playlist.title}' requested" }
         val tracks = runCatching {
             dependencies.catalogRepository.tracksForPlaylist(session.value, playlist)
         }.getOrElse { error ->
-            mutableMessage.value = error.message ?: "Couldn't load ${playlist.title}."
+            if (error is CancellationException) throw error
+            PhoebeLog.d("AppState") { "shuffle playlist '${playlist.title}' failed: ${error.logDetail()}" }
+            // The plain message isn't shown on phones, so a failed long-press looked like nothing happened.
+            surfaceTransientNotice(error.message ?: "Couldn't load ${playlist.title}.")
             return@launch
         }
         if (tracks.isEmpty()) {
-            mutableMessage.value = "${playlist.title} has no songs to shuffle."
+            PhoebeLog.d("AppState") { "shuffle playlist '${playlist.title}' found no songs" }
+            surfaceTransientNotice("${playlist.title} has no songs to shuffle.")
             return@launch
         }
         val shuffledTracks = tracks.shuffled()
