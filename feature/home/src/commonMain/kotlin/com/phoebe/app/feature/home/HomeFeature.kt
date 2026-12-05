@@ -43,6 +43,7 @@ fun rememberHomeFeatureState(
     nowMs: Long,
     resolveTracksByIds: suspend (List<String>) -> Map<String, Track>,
     mostPlayedVisibleLimit: Int = 4,
+    favoritesSort: HomeFavoritesSort = HomeFavoritesSort(),
 ): HomeFeatureState {
     var randomArtistSeed by remember { mutableStateOf(Random.nextInt()) }
     var randomAlbumSeed by remember { mutableStateOf(Random.nextInt()) }
@@ -83,6 +84,7 @@ fun rememberHomeFeatureState(
         trackHeavySectionsEnabled,
         resolvedTracksKey,
         catalogCacheRestored,
+        favoritesSort,
     ) {
         val delayMs = homeUiStateDeriveDelayMs(
             catalogSyncInProgress = catalogSyncInProgress,
@@ -103,6 +105,7 @@ fun rememberHomeFeatureState(
                     includeTrackDerivedSections = trackHeavySectionsEnabled,
                     resolvedTracksById = resolvedTracksById,
                     catalogReady = catalogCacheRestored,
+                    favoritesSort = favoritesSort,
                 )
             }
         }

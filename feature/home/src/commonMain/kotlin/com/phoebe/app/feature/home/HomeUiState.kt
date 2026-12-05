@@ -8,13 +8,20 @@ import com.phoebe.app.data.catalogTracksForAlbum
 import com.phoebe.app.data.catalogTracksForArtist
 import com.phoebe.app.data.lookupTracksByIds
 import com.phoebe.app.data.playHistoryRows
+import com.phoebe.app.data.sortAlbumsForLibrary
+import com.phoebe.app.data.sortArtistsForLibrary
+import com.phoebe.app.data.sortPlaylistsForLibrary
 import com.phoebe.app.data.trackIndexKey
 import com.phoebe.app.domain.Album
 import com.phoebe.app.domain.Artist
 import com.phoebe.app.domain.CatalogSnapshot
+import com.phoebe.app.domain.LibrarySortBy
 import com.phoebe.app.domain.PersonalMixPreferences
 import com.phoebe.app.domain.PlayHistoryKind
 import com.phoebe.app.domain.Playlist
+import com.phoebe.app.domain.PlaylistPlayStats
+import com.phoebe.app.domain.PlaylistSortPreferences
+import com.phoebe.app.domain.isLikedSongsPlaylist
 import com.phoebe.app.domain.Track
 import com.phoebe.app.domain.playHistoryIdentityKey
 import kotlin.random.Random
@@ -204,6 +211,20 @@ class HomeCatalogIndexCache {
     }
 }
 
+/**
+ * The orders the user picked in the Library (artists, albums) and on the Playlists screen, so the
+ * home favorites rows list items the same way. The default is A-Z for all three.
+ */
+@Immutable
+data class HomeFavoritesSort(
+    val artistSortBy: LibrarySortBy = LibrarySortBy.Name,
+    val artistAscending: Boolean = true,
+    val albumSortBy: LibrarySortBy = LibrarySortBy.Name,
+    val albumAscending: Boolean = true,
+    val playlistSort: PlaylistSortPreferences = PlaylistSortPreferences(),
+    val playlistPlayStats: Map<String, PlaylistPlayStats> = emptyMap(),
+)
+
 /** Resolves track ids from [prefetched] then [catalog] (and optional [trackIndex] map). */
 fun deriveHomeUiState(
     catalog: CatalogSnapshot,
@@ -216,6 +237,7 @@ fun deriveHomeUiState(
     includeTrackDerivedSections: Boolean = true,
     resolvedTracksById: Map<String, Track> = emptyMap(),
     catalogReady: Boolean = true,
+    favoritesSort: HomeFavoritesSort = HomeFavoritesSort(),
 ): HomeUiState {
     val albumAddedByTitle = albumAddedByTitle(catalog)
     val artistAddedByTitle = artistAddedByTitle(catalog)
@@ -262,12 +284,23 @@ fun deriveHomeUiState(
         nowMs = nowMs,
         limit = limit,
     )
-    val favoriteArtists = topBy(catalog.artists.asSequence().filter { it.favorite }, limit = limit) { it.title.lowercase() }
-    val favoriteAlbums = topBy(catalog.albums.asSequence().filter { it.favorite }, limit = limit) { it.title.lowercase() }
-    val favoritePlaylists = topBy(
-        catalog.playlists.asSequence().filter { it.favorite }.distinctBy { it.id },
-        limit = limit,
-    ) { it.title.lowercase() }
+    val favoriteArtists = sortArtistsForLibrary(
+        catalog.artists.filter { it.favorite },
+        favoritesSort.artistSortBy,
+        favoritesSort.artistAscending,
+    ).take(limit)
+    val favoriteAlbums = sortAlbumsForLibrary(
+        catalog.albums.filter { it.favorite },
+        favoritesSort.albumSortBy,
+        favoritesSort.albumAscending,
+    ).take(limit)
+    // Liked Songs leads, as it does on the Playlists screen.
+    val favoritePlaylists = sortPlaylistsForLibrary(
+        catalog.playlists.filter { it.favorite }.distinctBy { it.id },
+        favoritesSort.playlistSort.sortBy,
+        favoritesSort.playlistSort.ascending,
+        favoritesSort.playlistPlayStats,
+    ).sortedByDescending { it.isLikedSongsPlaylist() }.take(limit)
     val randomArtists = deterministicSample(catalog.artists, randomArtistSeed, limit)
     val randomAlbums = deterministicSample(catalog.albums, randomAlbumSeed, limit)
     val randomArtistStats = randomArtists.firstOrNull()?.let { artist ->

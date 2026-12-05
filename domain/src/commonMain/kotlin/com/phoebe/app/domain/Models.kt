@@ -1054,6 +1054,9 @@ enum class PlaylistSortBy(val label: String, val defaultAscending: Boolean) {
     DateCreated("Date created", false),
     RecentlyPlayed("Recently played", false),
     MostPlayed("Most played", false),
+    ;
+
+    val usesPlayStats: Boolean get() = this == RecentlyPlayed || this == MostPlayed
 }
 
 @Serializable

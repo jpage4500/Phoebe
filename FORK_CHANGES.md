@@ -65,6 +65,7 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 - A failed playlist load is reported as an error instead of showing an empty playlist.
 - Long-pressing a playlist to shuffle it shows an error on phones when its songs can't be loaded, instead of doing nothing. Songs fetched while a play-history sync is running are no longer lost.
 - The Playlists screen can be sorted by name, last updated, date created, recently played or most played, ascending or descending (mobile overflow menu, desktop header). Dates come from the server. Play counts are kept by the app, since servers don't report them.
+- Home's favorite playlists, artists and albums rows follow the chosen sort: the Playlists screen's order for playlists, the Library tab's order for artists and albums. The Favorite Playlists pages follow it too and have the same sort menu.
 
 ## Playback
 

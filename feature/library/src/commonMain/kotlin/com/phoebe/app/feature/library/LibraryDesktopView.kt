@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.phoebe.app.data.sortPlaylistsForLibrary
 import com.phoebe.app.data.catalogAlbumCodec
 import com.phoebe.app.data.catalogAlbumGenre
 import com.phoebe.app.data.catalogAlbumTotalDurationMs
@@ -319,8 +320,11 @@ fun FavoritePlaylistsDesktopView(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val favoritePlaylists = remember(playlists) {
-        playlists.filter { it.favorite }.sortedBy { it.title.lowercase() }
+    val playlistActions = LocalPlaylistActions.current
+    val sort = playlistActions.sort
+    val playStats = playlistActions.playStats
+    val favoritePlaylists = remember(playlists, sort, playStats) {
+        sortPlaylistsForLibrary(playlists.filter { it.favorite }, sort.sortBy, sort.ascending, playStats)
     }
     var visiblePlaylistsResult by remember { mutableStateOf<List<Playlist>?>(null) }
     LaunchedEffect(favoritePlaylists, searchQuery) {
@@ -335,7 +339,7 @@ fun FavoritePlaylistsDesktopView(
         searchQuery = searchQuery,
         onSearchQuery = onSearchQuery,
         onBack = onBack,
-        toolbar = {},
+        toolbar = { PlaylistSortMenuButton() },
         modifier = modifier,
     ) {
         if (favoritePlaylists.isEmpty()) {

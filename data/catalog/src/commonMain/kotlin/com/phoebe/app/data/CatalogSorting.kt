@@ -14,8 +14,13 @@ fun sortArtistsForLibrary(
     catalog: CatalogSnapshot,
     sortBy: LibrarySortBy,
     ascending: Boolean,
+): List<Artist> = sortArtistsForLibrary(catalog.artists, sortBy, ascending)
+
+fun sortArtistsForLibrary(
+    artists: List<Artist>,
+    sortBy: LibrarySortBy,
+    ascending: Boolean,
 ): List<Artist> {
-    val artists = catalog.artists
     if (sortBy == LibrarySortBy.DateAdded) {
         return artists.sortedWith(
             if (ascending) compareBy<Artist>({ it.dateAddedMs ?: Long.MAX_VALUE }, { it.title.lowercase() })

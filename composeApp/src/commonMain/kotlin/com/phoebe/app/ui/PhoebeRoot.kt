@@ -1,5 +1,6 @@
 package com.phoebe.app.ui
 
+import com.phoebe.app.feature.library.LibraryFilterTab
 import com.phoebe.app.feature.library.*
 import com.phoebe.app.feature.radio.RadioRouteMode
 import androidx.compose.animation.AnimatedContent
@@ -214,6 +215,7 @@ import com.phoebe.app.feature.home.RecentlyAddedRouteActions
 import com.phoebe.app.feature.home.RecentlyAddedRouteState
 import com.phoebe.app.feature.home.personalMix
 import com.phoebe.app.feature.home.personalMixIdentityKey
+import com.phoebe.app.feature.home.HomeFavoritesSort
 import com.phoebe.app.feature.home.rememberHomeFeatureState
 import com.phoebe.app.feature.lyrics.LyricsRoute
 import com.phoebe.app.feature.lyrics.LyricsRouteState
@@ -878,6 +880,19 @@ private fun PhoebeRootStateHolder(
     LaunchedEffect(lastPlayedByTrack) {
         nowMs = currentTimeMs()
     }
+    val homeFavoritesSort = remember(libraryUi, playlistSort, playlistPlayStats) {
+        val artistUi = libraryUi.forTab(LibraryFilterTab.Artists.name)
+        val albumUi = libraryUi.forTab(LibraryFilterTab.Albums.name)
+        HomeFavoritesSort(
+            artistSortBy = artistUi.sortBy,
+            artistAscending = artistUi.ascending,
+            albumSortBy = albumUi.sortBy,
+            albumAscending = albumUi.ascending,
+            playlistSort = playlistSort,
+            // Only the play-based orders read the counts; otherwise a play needn't rebuild Home.
+            playlistPlayStats = if (playlistSort.sortBy.usesPlayStats) playlistPlayStats else emptyMap(),
+        )
+    }
     val homeFeatureState = rememberHomeFeatureState(
         catalog = catalog,
         catalogCacheRestored = catalogCacheRestored,
@@ -886,6 +901,7 @@ private fun PhoebeRootStateHolder(
         trackHeavySectionsEnabled = trackHeavySectionsEnabled,
         nowMs = nowMs,
         resolveTracksByIds = state::resolveTracksByIds,
+        favoritesSort = homeFavoritesSort,
     )
     val homeUiState = homeFeatureState.uiState
     val mostPlayedResolving = homeFeatureState.mostPlayedResolving

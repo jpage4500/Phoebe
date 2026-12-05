@@ -1522,9 +1522,11 @@ fun FavoritePlaylistsMobileView(
     val sourcePlaylists = playlistActions.playlists
     var favoritePlaylists by remember { mutableStateOf<List<Playlist>?>(null) }
     var visiblePlaylists by remember { mutableStateOf<List<Playlist>?>(null) }
-    LaunchedEffect(sourcePlaylists) {
+    val sort = playlistActions.sort
+    val playStats = playlistActions.playStats
+    LaunchedEffect(sourcePlaylists, sort, playStats) {
         favoritePlaylists = withContext(Dispatchers.Default) {
-            sourcePlaylists.filter { it.favorite }.sortedBy { it.title.lowercase() }
+            sortPlaylistsForLibrary(sourcePlaylists.filter { it.favorite }, sort.sortBy, sort.ascending, playStats)
         }
     }
     LaunchedEffect(favoritePlaylists, searchQuery) {
@@ -1568,6 +1570,8 @@ fun FavoritePlaylistsMobileView(
                 Text("Favorite Playlists", color = PhoebeUi.primaryText, fontSize = 28.sp, fontWeight = FontWeight.Black)
                 Text("${preparedFavoritePlaylists.size} playlists", color = PhoebeUi.secondaryText, fontSize = 13.sp)
             }
+            Spacer(Modifier.weight(1f))
+            PlaylistSortMenuButton()
         }
         SearchPill(
             query = searchQuery,
