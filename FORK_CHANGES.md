@@ -73,6 +73,8 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 - Swipe the mobile mini player down to dismiss it while paused.
 - Queue edits while casting reach the Cast device: reordering, removing, Play Next and Add to Queue. On Android the current song keeps playing.
 - Playback recovers when a VPN (such as Tailscale) is slow to wake: longer timeouts while a VPN is active, and a retry when a stream stalls.
+- The queue and position survive Android closing the app: the app reopens on the paused queue, and a Bluetooth, headset or car play button resumes it.
+- Playback pauses when headphones are unplugged or Bluetooth audio (such as a car) disconnects, instead of continuing on the phone speaker.
 - ~~Shuffle works when tapping a song or while casting.~~ ([#233](https://github.com/j-roskopf/Phoebe/pull/233))
 - ~~Navidrome artist radio and Keep Playing suggestions.~~ ([#228](https://github.com/j-roskopf/Phoebe/pull/228))
 - ~~Up Next no longer crashes when the queue holds the same track twice.~~ ([#230](https://github.com/j-roskopf/Phoebe/pull/230))

@@ -545,6 +545,54 @@ abstract class SimpleAudioPlayer(
         setOutputVolume(effectiveOutputVolume())
     }
 
+    /**
+     * Show a queue saved before the app was last closed, paused at [positionMs], without opening
+     * anything on the platform player. Play then loads it from that position, because
+     * [togglePlayPause] re-enters [play] when nothing is prepared and [play] keeps the playhead of
+     * the same unfinished track. Does nothing once something else has filled the queue.
+     */
+    protected fun restoreSavedQueue(queue: List<Track>, startIndex: Int, positionMs: Long): Boolean {
+        if (queue.isEmpty() || mutableState.value.queue.isNotEmpty()) return false
+        val index = startIndex.coerceIn(queue.indices)
+        val track = queue[index]
+        playGeneration++
+        playWhenReady = false
+        invalidatePreparedPlayback()
+        val boundedPositionMs = boundedRestorePosition(track, positionMs)
+        mutableState.value = mutableState.value.copy(
+            queue = queue,
+            currentIndex = index,
+            isPlaying = false,
+            isBuffering = false,
+            positionMs = boundedPositionMs,
+            bufferedPositionMs = boundedPositionMs,
+            durationMs = track.durationMs,
+            playbackErrorMessage = null,
+        )
+        return true
+    }
+
+    /**
+     * The platform player loaded the current queue without going through [play], as when a
+     * Bluetooth play button resumes a saved queue through the media session. Take that load as
+     * this player's own, so pause and play continue it in place instead of reopening the stream.
+     */
+    protected fun adoptPlatformLoadedQueue(generation: Int) {
+        if (!isPlayRequestCurrent(generation)) return
+        val track = mutableState.value.currentTrack ?: return
+        resetPlaybackUriFailover(generation)
+        resolvedInitialPlaybackUriOrNull(track)?.let { uri ->
+            notePlaybackUri(uri, generation)
+            openPlaybackOrigin = playbackOriginOf(uri)
+        }
+        preparedPlayGeneration = generation
+    }
+
+    private fun boundedRestorePosition(track: Track, positionMs: Long): Long {
+        val position = positionMs.coerceAtLeast(0L)
+        return if (track.durationMs > 0L) position.coerceAtMost(track.durationMs) else position
+    }
+
     override fun togglePlayPause() {
         val state = mutableState.value
         if (state.isBuffering) {
