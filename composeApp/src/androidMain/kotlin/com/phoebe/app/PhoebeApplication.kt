@@ -3,6 +3,7 @@ package com.phoebe.app
 import android.app.Application
 import android.content.ComponentCallbacks2
 import com.google.android.gms.cast.framework.CastContext
+import com.phoebe.app.platform.DebugLogFile
 import com.phoebe.app.platform.MemoryPressureLevel
 import com.phoebe.app.platform.PhoebeAppLifecycle
 import com.phoebe.app.platform.memoryPressureLevelForTrimLevel
@@ -19,6 +20,7 @@ class PhoebeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AndroidContextHolder.application = this
+        DebugLogFile.installCrashHandler()
         registerComponentCallbacks(memoryPressureCallbacks)
         runCatching { CastContext.getSharedInstance(this) }
         cancelPlatformDownloadRunner()

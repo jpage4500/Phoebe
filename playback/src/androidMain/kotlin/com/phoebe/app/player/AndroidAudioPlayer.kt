@@ -560,6 +560,7 @@ class AndroidAudioPlayer(
     override fun pause() {
         clearPendingAutoplay()
         scope.launch {
+            PhoebeLog.d(TAG) { "pause ${platformLogSummary()}" }
             if (crossfadeIncomingPlayer != null) {
                 cancelAndroidCrossfadeTransition()
             }
@@ -577,6 +578,7 @@ class AndroidAudioPlayer(
     override fun resume() {
         holdQueueOnInfrastructureFailure = false
         scope.launch {
+            PhoebeLog.d(TAG) { "resume ${platformLogSummary()}" }
             val ownedPlayer = ownedCrossfadePlayer()
             if (ownedPlayer != null) {
                 ownedPlayer.volume = effectiveOutputVolume()
@@ -920,6 +922,14 @@ class AndroidAudioPlayer(
     private fun activeLocalPlayer(): Player? =
         AndroidPlaybackBridge.servicePlayer ?: controller
 
+    /** Platform player state for logs. Reads the player, so call on the main thread. */
+    private fun platformLogSummary(): String = runCatching {
+        val player = activeLocalPlayer() ?: return@runCatching "platform=none"
+        "platform=${playbackStateName(player.playbackState)} " +
+            "index=${player.currentMediaItemIndex}/${player.mediaItemCount} pos=${player.currentPosition} " +
+            "playWhenReady=${player.playWhenReady} appIntent=$playWhenReady crossfade=${crossfadePlayer != null}"
+    }.getOrElse { "platform=?" }
+
     private fun hasNextTrack(): Boolean {
         val current = state.value
         val track = current.currentTrack
@@ -940,11 +950,39 @@ class AndroidAudioPlayer(
     }
 
     private fun handlePlatformPlaybackEnded() {
-        if (shouldIgnoreAndroidServiceEndedCallback(crossfadeOwnedTrackId, crossfadePlayer != null)) return
-        if (holdQueueOnInfrastructureFailure) return
-        val player = activeLocalPlayer()?.takeIf { it.playbackState == Player.STATE_ENDED } ?: return
-        if (player.playerError != null) return
+        val current = state.value
+        PhoebeLog.d(TAG) {
+            "track ended index=${current.currentIndex}/${current.queue.size} " +
+                "track=${current.currentTrack.logLabel()} repeat=${current.repeat} ${platformLogSummary()}"
+        }
+        if (shouldIgnoreAndroidServiceEndedCallback(crossfadeOwnedTrackId, crossfadePlayer != null)) {
+            PhoebeLog.d(TAG) { "track ended ignored: crossfade player owns playback" }
+            return
+        }
+        if (holdQueueOnInfrastructureFailure) {
+            PhoebeLog.d(TAG) { "track ended ignored: queue held after a server/network failure" }
+            return
+        }
+        val active = activeLocalPlayer()
+        val player = active?.takeIf { it.playbackState == Player.STATE_ENDED }
+        if (player == null) {
+            PhoebeLog.d(TAG) {
+                "track ended ignored: player no longer ended " +
+                    "(state=${active?.playbackState?.let(::playbackStateName) ?: "no player"})"
+            }
+            return
+        }
+        if (player.playerError != null) {
+            PhoebeLog.d(TAG) { "track ended ignored: player has error ${player.playerError?.errorCodeName}" }
+            return
+        }
         val endedAppIndex = endedPlatformAppIndex(player)
+        if (endedAppIndex == null) {
+            PhoebeLog.d(TAG) {
+                "track ended: platform index ${player.currentMediaItemIndex} doesn't map to the app queue " +
+                    "(loaded=${loadedPlatformQueue?.let { "${it.firstAppIndex}+${it.itemCount}" }})"
+            }
+        }
         if (endedAppIndex != null) {
             val queue = state.value.queue
             val endedTrack = queue.getOrNull(endedAppIndex)
@@ -1266,6 +1304,7 @@ class AndroidAudioPlayer(
                     generation = generation,
                 )
                 if (player.playbackState == Player.STATE_ENDED) {
+                    PhoebeLog.d(TAG) { "track ended (seen by position sync) index=${state.value.currentIndex}" }
                     advanceAfterPlatformTrackEnded(generation)
                     break
                 }
@@ -1390,6 +1429,10 @@ class AndroidAudioPlayer(
             repeatMode = state.value.repeat,
         )
         val windowTracks = queue.subList(windowStartIndex, windowEndExclusive)
+        PhoebeLog.d(TAG) {
+            "load platform queue window=$windowStartIndex..${windowEndExclusive - 1} of ${queue.size} " +
+                "start=${queue.getOrNull(targetIndex).logLabel()} at=${startPositionMs}ms play=$shouldPlay"
+        }
         expectControllerTarget(queueIds, platformIndex = 0, generation)
         releasePlatformDecoderBeforeLoad(player)
         player.volume = effectiveOutputVolume()
@@ -1891,6 +1934,10 @@ class AndroidAudioPlayer(
             controllerMutex.withLock {
                 val retryPlayer = activeLocalPlayer() ?: return@withLock
                 val track = state.value.currentTrack
+                PhoebeLog.d(TAG) {
+                    "retry stream #$retryCount at ${positionMs}ms track=${track.logLabel()}; " +
+                        "replaces platform playlist of ${retryPlayer.mediaItemCount} items with 1"
+                }
                 val mediaItem = if (track != null) {
                     playbackMediaItem(track.copy(streamUrl = uri), inAppPlayback = true)
                 } else {

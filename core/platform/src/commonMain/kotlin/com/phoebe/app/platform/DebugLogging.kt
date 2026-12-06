@@ -5,8 +5,9 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * The Settings > About "Debug logging" switch. Release builds keep [PhoebeLog] output off the
- * device log; this turns it on so a release build can be diagnosed with `adb logcat`. Logs only
- * go to the platform log; nothing is sent anywhere. Debug builds always log.
+ * device log; this turns it on so a release build can be diagnosed with `adb logcat`. On Android
+ * the same lines are also kept in a small rotating file on the device (see DebugLogFile), so an
+ * issue can be read back later. Nothing is sent anywhere. Debug builds always log.
  */
 object DebugLogging {
     private const val StorageFile = "debug_logging"

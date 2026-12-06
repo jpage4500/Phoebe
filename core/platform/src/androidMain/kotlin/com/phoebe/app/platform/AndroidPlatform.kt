@@ -878,6 +878,7 @@ actual fun isDebugBuild(): Boolean =
 
 internal actual fun platformLog(tag: String, message: String) {
     Log.d(tag, message)
+    DebugLogFile.append(tag, message)
 }
 
 private val platformNetworkJson = Json {

@@ -105,4 +105,5 @@ Builds of the fork are published as **Phoebe+** on this fork's [Releases](https:
 ## Developer
 
 - Settings > About has a Debug logging switch so release builds write their logs to logcat. Logs stay on the device.
+- On Android, debug logging also writes to two rotating files of about 1.5 MB each, including crashes, so a problem can be read back later: `adb pull /sdcard/Android/data/<package>/files/logs/`. Playback logs each step of finishing a song and moving to the next, plus player errors and commands from cars and headsets.
 - ~~Debug builds skip the startup update check.~~ ([#233](https://github.com/j-roskopf/Phoebe/pull/233))
