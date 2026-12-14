@@ -32,9 +32,10 @@ internal const val PlaybackStartupTimeoutRemoteMs = 9_000L
 /**
  * LAN stream while a VPN is active. Tailscale can carry the LAN route through its tunnel, and
  * after the phone idles that tunnel can take ~10s to pass traffic again, so the LAN fail-fast
- * window would give up on a server that is about to answer.
+ * window would give up on a server that is about to answer. A server waking its disks takes
+ * about as long, so this matches Android's buffering timeout instead of cutting it short.
  */
-internal const val PlaybackStartupTimeoutVpnLocalMs = 12_000L
+internal const val PlaybackStartupTimeoutVpnLocalMs = 15_000L
 /** How often to check whether an unreachable music server has come back. */
 internal const val ServerRecoveryProbeIntervalMs = 10_000L
 /** Per-check budget for that probe. */

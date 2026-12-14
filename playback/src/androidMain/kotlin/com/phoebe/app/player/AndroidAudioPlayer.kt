@@ -1483,6 +1483,11 @@ class AndroidAudioPlayer(
 
     private fun syncFromController(generation: Int = activePlayGeneration) {
         if (!isPlayRequestCurrent(generation)) return
+        // The app is replacing what's on the platform player, which still holds the previous song
+        // until this stop finishes. Reading it back would undo the skip, and the stop's own pause
+        // would look like the user pausing, so a song still waiting for a server address would
+        // never load.
+        if (platformStopJob?.isActive == true) return
         if (crossfadePlayer != null && crossfadeOwnedTrackId != null) return
         val player = activeLocalPlayer() ?: return
         if (awaitingPlatformLoadGeneration == generation) {
@@ -1933,20 +1938,51 @@ class AndroidAudioPlayer(
             stopBufferingTimeout()
             controllerMutex.withLock {
                 val retryPlayer = activeLocalPlayer() ?: return@withLock
-                val track = state.value.currentTrack
-                PhoebeLog.d(TAG) {
-                    "retry stream #$retryCount at ${positionMs}ms track=${track.logLabel()}; " +
-                        "replaces platform playlist of ${retryPlayer.mediaItemCount} items with 1"
+                val current = state.value
+                val track = current.currentTrack
+                val index = current.currentIndex
+                // Keep the songs after this one loaded. With only the current song on the player,
+                // the next one has to be opened from scratch when it ends, possibly in the
+                // background on another network.
+                val upcomingTracks = if (track != null) {
+                    current.queue.subList(
+                        index + 1,
+                        platformQueueWindowEndExclusive(index, current.queue.size, current.repeat),
+                    ).withDownloadedLocalUris()
+                } else {
+                    emptyList()
                 }
-                val mediaItem = if (track != null) {
+                val currentItem = if (track != null) {
                     playbackMediaItem(track.copy(streamUrl = uri), inAppPlayback = true)
                 } else {
                     MediaItem.Builder().setUri(uri).build()
                 }
-                retryPlayer.setMediaItem(mediaItem, positionMs)
-                retryPlayer.prepare()
-                markPendingAutoplay(generation)
-                retryPlayer.play()
+                val items = listOf(currentItem) +
+                    upcomingTracks.map { playbackMediaItem(it, inAppPlayback = true) }
+                PhoebeLog.d(TAG) {
+                    "retry stream #$retryCount at ${positionMs}ms track=${track.logLabel()}; " +
+                        "reloads platform playlist of ${retryPlayer.mediaItemCount} items as ${items.size}"
+                }
+                appControllerMutationInProgress = true
+                try {
+                    retryPlayer.setMediaItems(items, 0, positionMs)
+                    // The retried song is now the player's first item. A mapping left from the
+                    // previous playlist would point at the wrong song in the app's queue.
+                    if (track != null) {
+                        val queueIds = current.queue.map { it.id }
+                        loadedPlatformQueue = LoadedPlatformQueue(
+                            queueIds = queueIds,
+                            firstAppIndex = index,
+                            itemCount = items.size,
+                        )
+                        expectControllerTarget(queueIds, platformIndex = 0, generation)
+                    }
+                    retryPlayer.prepare()
+                    markPendingAutoplay(generation)
+                    retryPlayer.play()
+                } finally {
+                    appControllerMutationInProgress = false
+                }
             }
             startBufferingTimeout(generation)
             syncFromController(generation)
@@ -2078,7 +2114,11 @@ class AndroidAudioPlayer(
         const val SavedQueueWriteDelayMs = 500L
         /** Save the playhead at most this often while playing. */
         const val SavedPositionStepMs = 5_000L
-        const val PlaybackBufferingTimeoutMs = 9_000L
+        /**
+         * A server whose disks have spun down answers pings at once but can take ~11s to send the
+         * first audio. Retrying sooner only restarts that wait.
+         */
+        const val PlaybackBufferingTimeoutMs = 15_000L
         const val AutoplayStartRetryMs = 2_000L
         const val MaxStreamRetryCount = 2
         const val MaxUnreachableRetryCount = 1
