@@ -32,9 +32,10 @@ internal const val PlaybackStartupTimeoutRemoteMs = 9_000L
 /**
  * LAN stream while a VPN is active. Tailscale can carry the LAN route through its tunnel, and
  * after the phone idles that tunnel can take ~10s to pass traffic again, so the LAN fail-fast
- * window would give up on a server that is about to answer.
+ * window would give up on a server that is about to answer. A server waking its disks takes
+ * about as long, so this matches Android's buffering timeout instead of cutting it short.
  */
-internal const val PlaybackStartupTimeoutVpnLocalMs = 12_000L
+internal const val PlaybackStartupTimeoutVpnLocalMs = 15_000L
 /** How often to check whether an unreachable music server has come back. */
 internal const val ServerRecoveryProbeIntervalMs = 10_000L
 /** Per-check budget for that probe. */
@@ -166,6 +167,11 @@ abstract class SimpleAudioPlayer(
             previous.playbackErrorMessage == null &&
             !trackNeedsLiveOriginBind(track) &&
             hasActivePlatformPlayback()
+        PhoebeLog.d("AudioPlayer") {
+            "play index=$index/${playbackQueue.size} track=${track.logLabel()} sameQueue=$sameQueue " +
+                "sameTrack=$sameCurrentTrack trackEnded=$currentTrackEnded resumeSame=$canResumeSameTrack " +
+                "repeat=${previous.repeat} shuffle=${previous.shuffle}"
+        }
         if (canResumeSameTrack) {
             if (previous.isPlaying && !previous.isBuffering && playWhenReady) {
                 return
@@ -595,6 +601,11 @@ abstract class SimpleAudioPlayer(
 
     override fun togglePlayPause() {
         val state = mutableState.value
+        PhoebeLog.d("AudioPlayer") {
+            "togglePlayPause playing=${state.isPlaying} buffering=${state.isBuffering} " +
+                "index=${state.currentIndex}/${state.queue.size} pos=${state.positionMs}/${state.durationMs} " +
+                "activePlatform=${hasActivePlatformPlayback()} error=${state.playbackErrorMessage != null}"
+        }
         if (state.isBuffering) {
             playWhenReady = false
             mutableState.value = state.copy(isPlaying = false, isBuffering = false)
@@ -657,6 +668,7 @@ abstract class SimpleAudioPlayer(
     }
 
     override fun stopPlayback() {
+        PhoebeLog.d("AudioPlayer") { "stopPlayback" }
         playGeneration++
         invalidatePreparedPlayback()
         playWhenReady = false
@@ -724,12 +736,19 @@ abstract class SimpleAudioPlayer(
     }
 
     override fun next() {
+        PhoebeLog.d("AudioPlayer") { "next requested" }
         advanceNext(allowCrossfade = false)
     }
 
     private fun advanceNext(allowCrossfade: Boolean) {
         val state = mutableState.value
-        if (state.currentIndex < 0 || state.queue.isEmpty()) return
+        if (state.currentIndex < 0 || state.queue.isEmpty()) {
+            PhoebeLog.d("AudioPlayer") { "advanceNext ignored: index=${state.currentIndex} queue=${state.queue.size}" }
+            return
+        }
+        PhoebeLog.d("AudioPlayer") {
+            "advanceNext from=${state.currentIndex}/${state.queue.size} repeat=${state.repeat} crossfade=$allowCrossfade"
+        }
         when (state.repeat) {
             RepeatMode.One -> {
                 if (!allowCrossfade || !crossfadeToIndex(state.currentIndex)) play(state.queue, state.currentIndex)
@@ -745,6 +764,7 @@ abstract class SimpleAudioPlayer(
                     val target = skipStreamedWhileServerUnreachable(state, next)
                     if (!allowCrossfade || !crossfadeToIndex(target)) play(state.queue, target)
                 } else {
+                    PhoebeLog.d("AudioPlayer") { "advanceNext: end of queue, stopping" }
                     playWhenReady = false
                     mutableState.value = state.copy(
                         isPlaying = false,
@@ -762,6 +782,7 @@ abstract class SimpleAudioPlayer(
         val state = mutableState.value
         if (state.queue.isEmpty() || state.currentIndex < 0) return
         val previousIndex = (state.currentIndex - 1).coerceAtLeast(0)
+        PhoebeLog.d("AudioPlayer") { "previous from=${state.currentIndex} to=$previousIndex" }
         play(state.queue, previousIndex)
     }
 
@@ -778,6 +799,7 @@ abstract class SimpleAudioPlayer(
         } else {
             null
         }
+        PhoebeLog.d("AudioPlayer") { "seekTo $boundedPositionMs/${current.durationMs} index=${current.currentIndex}" }
         mutableState.value = current.copy(positionMs = boundedPositionMs)
         cancelGaplessPrepare()
         seek(boundedPositionMs)
@@ -1276,8 +1298,14 @@ abstract class SimpleAudioPlayer(
     protected open fun cancelGaplessPrepareOnPlatform(generation: Int) = Unit
 
     protected fun advanceAfterPlatformTrackEnded(generation: Int = playGeneration) {
-        if (!playWhenReady) return
-        if (commitPreparedGapless(generation)) return
+        if (!playWhenReady) {
+            PhoebeLog.d("AudioPlayer") { "track ended; not advancing: play intent is off (paused or cancelled)" }
+            return
+        }
+        if (commitPreparedGapless(generation)) {
+            PhoebeLog.d("AudioPlayer") { "track ended; committed gapless next" }
+            return
+        }
         advanceNext(allowCrossfade = false)
     }
 
@@ -1984,3 +2012,7 @@ private fun AudioProcessingSettings.withoutNormalization(): AudioProcessingSetti
         normalizationFallbackGainDb = AudioProcessingSettings().normalizationFallbackGainDb,
         normalizationPreventClipping = AudioProcessingSettings().normalizationPreventClipping,
     )
+
+/** Short track description for logs: id, title and length. */
+internal fun Track?.logLabel(): String =
+    if (this == null) "none" else "$id '${title.take(40)}' (${durationMs / 1000}s)"

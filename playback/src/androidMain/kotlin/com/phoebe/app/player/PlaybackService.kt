@@ -27,6 +27,7 @@ import com.google.common.util.concurrent.SettableFuture
 import com.phoebe.app.data.ArtworkOriginHolder
 import com.phoebe.app.domain.Track
 import com.phoebe.app.platform.PhoebeLog
+import com.phoebe.app.platform.logDetail
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,11 +56,17 @@ class PlaybackService : MediaLibraryService() {
 
     private val servicePlayerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            PhoebeLog.d(TAG) { "isPlaying=$isPlaying ${playerLogSummary()}" }
             AndroidPlaybackBridge.updateServicePlayerState()
             AndroidPlaybackBridge.onServicePlayerChanged?.invoke()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            PhoebeLog.d(TAG) {
+                "item transition reason=${mediaItemTransitionReasonName(reason)} " +
+                    "to=${mediaItem?.mediaId} '${mediaItem?.mediaMetadata?.title?.toString()?.take(40)}' " +
+                    playerLogSummary()
+            }
             AndroidPlaybackBridge.updateServicePlayerState()
             AndroidPlaybackBridge.onServicePlayerChanged?.invoke()
             lastLikeButtonTrackId = null
@@ -72,14 +79,19 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            PhoebeLog.d(TAG) { "player error ${error.errorCodeName}: ${error.logDetail()} ${playerLogSummary()}" }
             AndroidPlaybackBridge.updateServicePlayerState()
             clearRadioStartupTimeout()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            PhoebeLog.d(TAG) { "state=${playbackStateName(playbackState)} ${playerLogSummary()}" }
             AndroidPlaybackBridge.updateServicePlayerState()
             if (playbackState == Player.STATE_ENDED) {
-                if (AndroidPlaybackBridge.suppressServiceEndedCallback) return
+                if (AndroidPlaybackBridge.suppressServiceEndedCallback) {
+                    PhoebeLog.d(TAG) { "ended callback suppressed (crossfade handoff)" }
+                    return
+                }
                 AndroidPlaybackBridge.onTrackEnded?.invoke()
             } else {
                 AndroidPlaybackBridge.onServicePlayerChanged?.invoke()
@@ -90,9 +102,21 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            PhoebeLog.d(TAG) { "playWhenReady=$playWhenReady reason=${playWhenReadyReasonName(reason)}" }
             AndroidPlaybackBridge.updateServicePlayerState()
             AndroidPlaybackBridge.onServicePlayerChanged?.invoke()
         }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            PhoebeLog.d(TAG) { "suppression reason=${suppressionReasonName(playbackSuppressionReason)}" }
+        }
+    }
+
+    private fun playerLogSummary(): String {
+        val player = mediaLibrarySession?.player ?: return "(no player)"
+        val duration = player.duration.takeIf { it != C.TIME_UNSET } ?: -1L
+        return "index=${player.currentMediaItemIndex}/${player.mediaItemCount} " +
+            "pos=${player.currentPosition}/$duration hasNext=${player.hasNextMediaItem()}"
     }
 
     private val librarySessionCallback = object : MediaLibrarySession.Callback {
@@ -121,6 +145,9 @@ class PlaybackService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             playerCommand: Int,
         ): Int {
+            transportCommandName(playerCommand)?.let { name ->
+                PhoebeLog.d(TAG) { "command $name from ${controller.packageName}" }
+            }
             handledQueueNavigationCommand(playerCommand)?.let { result ->
                 return result
             }
