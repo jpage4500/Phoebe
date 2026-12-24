@@ -13,6 +13,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -2908,11 +2909,16 @@ private fun PlaybackFailureSnackbar(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val message = notice?.message
-    val streamUrl = notice?.streamUrl
+    // Keep showing the last notice while the exit animation runs, instead of going blank.
+    var lastNotice by remember { mutableStateOf<PlaybackSnackbarNotice?>(null) }
+    if (notice != null) {
+        lastNotice = notice
+    }
+    val message = lastNotice?.message
+    val streamUrl = lastNotice?.streamUrl
     @Suppress("DEPRECATION")
     val clipboardManager = LocalClipboardManager.current
-    var copied by remember(notice) { mutableStateOf(false) }
+    var copied by remember(lastNotice) { mutableStateOf(false) }
     val snackbarMessage = if (streamUrl == null) {
         message.orEmpty()
     } else {
@@ -2926,7 +2932,7 @@ private fun PlaybackFailureSnackbar(
         }
     }
     AnimatedVisibility(
-        visible = message != null,
+        visible = notice != null,
         enter = slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(180)),
         exit = slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { it / 2 } + fadeOut(tween(160)),
         modifier = modifier
@@ -2935,6 +2941,7 @@ private fun PlaybackFailureSnackbar(
             .zIndex(20f),
     ) {
         PhoebeActionSnackbar(
+            shown = notice,
             message = snackbarMessage,
             actionLabel = when {
                 streamUrl != null && copied -> "Copied"
@@ -2982,6 +2989,7 @@ private fun SongRadioUndoSnackbar(
     ) {
         lastUndo?.let { shown ->
             PhoebeActionSnackbar(
+                shown = undo,
                 message = shown.message,
                 actionLabel = "Undo",
                 onAction = onUndo,
@@ -3020,6 +3028,7 @@ private fun PlaylistDuplicateSnackbar(
         val currentPending = lastNonNullPending
         if (currentPending != null) {
             PhoebeActionSnackbar(
+                shown = pendingAdd,
                 message = currentPending.message,
                 actionLabel = "Move to top",
                 onAction = {
@@ -3033,6 +3042,7 @@ private fun PlaylistDuplicateSnackbar(
 
 @Composable
 private fun PhoebeActionSnackbar(
+    shown: Any?,
     message: String,
     actionLabel: String,
     onAction: () -> Unit,
@@ -3040,12 +3050,22 @@ private fun PhoebeActionSnackbar(
 ) {
     // Swipe left/right to dismiss. Past ~35% of the width (or a fast fling) it flies off and
     // dismisses; otherwise it springs back.
+    // The offset is written directly while dragging: launching a coroutine per drag delta let a late
+    // one cancel the fly-off, which left the snackbar stuck part way across the screen.
     val scope = rememberCoroutineScope()
-    val offsetX = remember { Animatable(0f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
     var widthPx by remember { mutableStateOf(0) }
-    LaunchedEffect(message) { offsetX.snapTo(0f) }
+    // [shown] is null once dismissed: stay off screen for the exit, and re-center for the next one.
+    LaunchedEffect(shown) {
+        if (shown != null) {
+            settleJob?.cancel()
+            offsetX = 0f
+        }
+    }
     val dragState = rememberDraggableState { delta ->
-        scope.launch { offsetX.snapTo(offsetX.value + delta) }
+        settleJob?.cancel()
+        offsetX += delta
     }
     Surface(
         color = PhoebeUi.panel.copy(alpha = 0.96f),
@@ -3057,23 +3077,26 @@ private fun PhoebeActionSnackbar(
             .widthIn(max = 520.dp)
             .onSizeChanged { widthPx = it.width }
             .graphicsLayer {
-                translationX = offsetX.value
-                alpha = if (widthPx > 0) (1f - abs(offsetX.value) / widthPx).coerceIn(0f, 1f) else 1f
+                translationX = offsetX
+                alpha = if (widthPx > 0) (1f - abs(offsetX) / widthPx).coerceIn(0f, 1f) else 1f
             }
             .draggable(
                 state = dragState,
                 orientation = Orientation.Horizontal,
                 onDragStopped = { velocity ->
                     val width = widthPx.toFloat().coerceAtLeast(1f)
-                    val offset = offsetX.value
+                    val offset = offsetX
                     val flung = abs(velocity) > 1_000f && (offset == 0f || velocity * offset > 0f)
-                    if (abs(offset) > width * 0.35f || flung) {
-                        val direction = if (offset != 0f) offset else velocity
-                        val target = if (direction > 0f) width * 1.2f else -width * 1.2f
-                        offsetX.animateTo(target, tween(140))
-                        onDismiss()
-                    } else {
-                        offsetX.animateTo(0f, spring())
+                    settleJob?.cancel()
+                    settleJob = scope.launch {
+                        if (abs(offset) > width * 0.35f || flung) {
+                            val direction = if (offset != 0f) offset else velocity
+                            val target = if (direction > 0f) width * 1.2f else -width * 1.2f
+                            animate(offset, target, animationSpec = tween(140)) { value, _ -> offsetX = value }
+                            onDismiss()
+                        } else {
+                            animate(offset, 0f, animationSpec = spring()) { value, _ -> offsetX = value }
+                        }
                     }
                 },
             ),
