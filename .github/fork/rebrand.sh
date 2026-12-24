@@ -57,6 +57,6 @@ replace core/platform/src/commonMain/kotlin/com/phoebe/app/telemetry/Telemetry.k
   '""'
 
 # In-app update check: look at this fork's releases, not upstream's.
-replace core/platform/build.gradle.kts \
+replace core/build-info/build.gradle.kts \
   '"j-roskopf"' \
   "\"${FORK_GITHUB_OWNER}\""

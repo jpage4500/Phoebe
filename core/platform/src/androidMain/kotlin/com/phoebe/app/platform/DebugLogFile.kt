@@ -167,7 +167,7 @@ object DebugLogFile {
         if (!sessionHeaderWritten) {
             sessionHeaderWritten = true
             val header = "\n==== process start pid=${Process.myPid()} " +
-                "version=${PhoebeBuildInfo.versionName} code=${PhoebeBuildInfo.versionCode} " +
+                "${DebugLogging.appVersion} " +
                 "debugBuild=${isDebugBuild()} device=${Build.MANUFACTURER} ${Build.MODEL} " +
                 "android=${Build.VERSION.RELEASE} (sdk ${Build.VERSION.SDK_INT}) ====\n"
             opened.write(header)

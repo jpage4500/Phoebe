@@ -1,5 +1,6 @@
 package com.phoebe.app
 
+import com.phoebe.app.buildinfo.PhoebeBuildInfo
 import com.phoebe.app.data.AppSettingsRepository
 import com.phoebe.app.data.ArtistEventsRepository
 import com.phoebe.app.data.CatalogItemMutationService
@@ -205,6 +206,7 @@ class AppDependencies(
     companion object {
         suspend fun create(): AppDependencies {
             // First, so a release build with Settings > Debug logging on logs its own startup.
+            com.phoebe.app.platform.DebugLogging.appVersion = appVersionForLogs
             com.phoebe.app.platform.DebugLogging.restore()
             // The gate is built first: the driver has to be wrapped with it at creation, so the
             // seal sits underneath every repository the graph is about to construct.
@@ -318,3 +320,6 @@ internal suspend fun runAppDataRevisionReset(
     writeStoredRevision(currentRevision.toString())
     return true
 }
+
+internal val appVersionForLogs: String =
+    "version=${PhoebeBuildInfo.versionName} code=${PhoebeBuildInfo.versionCode}"

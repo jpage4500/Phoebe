@@ -105,8 +105,8 @@ import com.phoebe.app.domain.supportsLibrarySyncMode
 import com.phoebe.app.domain.StreamingPolicySettings
 import com.phoebe.app.domain.StreamingQuality
 import com.phoebe.app.domain.providerLabel
+import com.phoebe.app.buildinfo.PhoebeBuildInfo
 import com.phoebe.app.platform.DebugLogging
-import com.phoebe.app.platform.PhoebeBuildInfo
 import com.phoebe.app.platform.SecureCredentialAvailability
 import com.phoebe.app.platform.isDebugBuild
 import com.phoebe.app.platform.isDesktopPlatform

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import com.google.android.gms.cast.framework.CastContext
 import com.phoebe.app.platform.DebugLogFile
+import com.phoebe.app.platform.DebugLogging
 import com.phoebe.app.platform.MemoryPressureLevel
 import com.phoebe.app.platform.PhoebeAppLifecycle
 import com.phoebe.app.platform.memoryPressureLevelForTrimLevel
@@ -20,6 +21,8 @@ class PhoebeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AndroidContextHolder.application = this
+        // Before anything logs, so the log file's first line has the version.
+        DebugLogging.appVersion = appVersionForLogs
         DebugLogFile.installCrashHandler()
         registerComponentCallbacks(memoryPressureCallbacks)
         runCatching { CastContext.getSharedInstance(this) }

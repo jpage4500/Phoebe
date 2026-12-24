@@ -271,6 +271,7 @@ kotlin {
             resources.srcDir("src/commonTest/resources")
         }
         commonMain.dependencies {
+            implementation(project(":core:build-info"))
             implementation(project(":core:platform"))
             implementation(project(":core:di"))
             implementation(project(":data:artwork"))
