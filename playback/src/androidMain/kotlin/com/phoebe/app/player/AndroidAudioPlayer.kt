@@ -158,8 +158,9 @@ internal fun platformQueueWindowEndExclusive(
     startIndex: Int,
     queueSize: Int,
     repeatMode: RepeatMode,
+    crossfadeEnabled: Boolean = false,
 ): Int {
-    val windowSize = if (repeatMode == RepeatMode.One) 1 else AndroidPlatformQueueWindowSize
+    val windowSize = if (repeatMode == RepeatMode.One || crossfadeEnabled) 1 else AndroidPlatformQueueWindowSize
     return (startIndex + windowSize).coerceAtMost(queueSize)
 }
 
@@ -173,6 +174,7 @@ class AndroidAudioPlayer(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var controller: MediaController? = null
+    private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     private var positionSyncJob: Job? = null
     private var positionSyncGeneration = -1
     private var platformLoadJob: Job? = null
@@ -398,7 +400,12 @@ class AndroidAudioPlayer(
         if (index !in current.queue.indices) return null
         val track = current.queue[index]
         val positionMs = if (track.id.startsWith("radio:")) 0L else current.positionMs.coerceAtLeast(0L)
-        val windowEnd = platformQueueWindowEndExclusive(index, current.queue.size, current.repeat)
+        val windowEnd = platformQueueWindowEndExclusive(
+            startIndex = index,
+            queueSize = current.queue.size,
+            repeatMode = current.repeat,
+            crossfadeEnabled = isCrossfadeConfigured,
+        )
         val windowTracks = current.queue.subList(index, windowEnd).withDownloadedLocalUris()
         val items = runCatching {
             windowTracks.map { playbackMediaItem(it, inAppPlayback = true) }.requireBoundUris()
@@ -435,6 +442,10 @@ class AndroidAudioPlayer(
             stopBufferingTimeout()
             stopRetry()
             controllerMutex.withLock {
+                controllerFuture?.let { future ->
+                    MediaController.releaseFuture(future)
+                    controllerFuture = null
+                }
                 controller?.removeListener(controllerListener)
                 controller?.run {
                     pause()
@@ -443,8 +454,14 @@ class AndroidAudioPlayer(
                     release()
                 }
                 controller = null
+                AndroidPlaybackBridge.servicePlayer?.run {
+                    pause()
+                    stop()
+                    clearMediaItems()
+                }
             }
             appContext.stopService(Intent(appContext, PlaybackService::class.java))
+            waitForServiceTeardown()
             AndroidAudioAnalysisState.sink = null
             AndroidAudioAnalysisState.shouldSample = null
             AndroidPlaybackDiagnostics.reset()
@@ -907,6 +924,7 @@ class AndroidAudioPlayer(
         }
         stopPositionSyncLoop()
         stopBufferingTimeout()
+        stopRetry()
         val current = state.value
         val positionMs = ownedPlayer?.currentPosition?.coerceAtLeast(0L)
             ?: AndroidPlaybackBridge.servicePlayer?.currentPosition?.coerceAtLeast(0L)
@@ -1038,6 +1056,7 @@ class AndroidAudioPlayer(
                     startIndex = currentIndex,
                     queueSize = queue.size,
                     repeatMode = state.value.repeat,
+                    crossfadeEnabled = isCrossfadeConfigured,
                 )
                 val windowTracks = queue.subList(currentIndex, windowEndExclusive)
                 val reconciled = reconcilePlatformQueueIncrementally(
@@ -1422,11 +1441,13 @@ class AndroidAudioPlayer(
         // Keep a bounded forward window in Media3. A queue selection still starts at the
         // requested track, but subsequent skips can seek to an already-installed item
         // instead of stopping the decoder and setting up a fresh stream request. Repeat
-        // One must stay single-item so Media3 cannot advance before the app restarts it.
+        // One and active crossfade stay single-item so Media3 cannot auto-advance before
+        // the app restarts or crossfades into the next track.
         val windowEndExclusive = platformQueueWindowEndExclusive(
             startIndex = windowStartIndex,
             queueSize = queue.size,
             repeatMode = state.value.repeat,
+            crossfadeEnabled = isCrossfadeConfigured,
         )
         val windowTracks = queue.subList(windowStartIndex, windowEndExclusive)
         PhoebeLog.d(TAG) {
@@ -1473,12 +1494,29 @@ class AndroidAudioPlayer(
     }
 
     private suspend fun ensureController() {
-        if (controller != null) return
-        val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
-        val connected = MediaController.Builder(appContext, token).buildAsync().await()
-        connected.addListener(controllerListener)
-        controller = connected
-        syncFromController()
+        var connectedNow = false
+        controllerMutex.withLock {
+            if (controller != null) return
+            val token = SessionToken(appContext, ComponentName(appContext, PlaybackService::class.java))
+            val future = MediaController.Builder(appContext, token).buildAsync()
+            controllerFuture = future
+            try {
+                val connected = future.await()
+                connected.addListener(controllerListener)
+                controller = connected
+                connectedNow = true
+            } catch (error: Throwable) {
+                MediaController.releaseFuture(future)
+                throw error
+            } finally {
+                if (controllerFuture === future) {
+                    controllerFuture = null
+                }
+            }
+        }
+        if (connectedNow) {
+            syncFromController()
+        }
     }
 
     private fun syncFromController(generation: Int = activePlayGeneration) {
@@ -1947,7 +1985,12 @@ class AndroidAudioPlayer(
                 val upcomingTracks = if (track != null) {
                     current.queue.subList(
                         index + 1,
-                        platformQueueWindowEndExclusive(index, current.queue.size, current.repeat),
+                        platformQueueWindowEndExclusive(
+                            startIndex = index,
+                            queueSize = current.queue.size,
+                            repeatMode = current.repeat,
+                            crossfadeEnabled = isCrossfadeConfigured,
+                        ),
                     ).withDownloadedLocalUris()
                 } else {
                     emptyList()
@@ -2109,33 +2152,58 @@ class AndroidAudioPlayer(
             )
         }
 
-    private companion object {
-        const val TAG = "AndroidAudioPlayer"
-        const val SavedQueueWriteDelayMs = 500L
+    companion object {
+        suspend fun resetPlaybackStackForTests(context: Context = AndroidContextHolder.application) {
+            withContext(Dispatchers.Main.immediate) {
+                AndroidPlaybackBridge.servicePlayer?.run {
+                    pause()
+                    stop()
+                    clearMediaItems()
+                }
+                context.stopService(Intent(context, PlaybackService::class.java))
+                waitForServiceTeardown()
+                AndroidAudioAnalysisState.sink = null
+                AndroidAudioAnalysisState.shouldSample = null
+                AndroidPlaybackDiagnostics.reset()
+            }
+        }
+
+        private suspend fun waitForServiceTeardown() {
+            var waitedMs = 0L
+            while (AndroidPlaybackBridge.servicePlayer != null && waitedMs < ServiceTeardownTimeoutMs) {
+                delay(ServiceTeardownPollMs)
+                waitedMs += ServiceTeardownPollMs
+            }
+        }
+
+        private const val ServiceTeardownTimeoutMs = 3_000L
+        private const val ServiceTeardownPollMs = 25L
+        private const val TAG = "AndroidAudioPlayer"
+        private const val SavedQueueWriteDelayMs = 500L
         /** Save the playhead at most this often while playing. */
-        const val SavedPositionStepMs = 5_000L
+        private const val SavedPositionStepMs = 5_000L
         /**
          * A server whose disks have spun down answers pings at once but can take ~11s to send the
          * first audio. Retrying sooner only restarts that wait.
          */
-        const val PlaybackBufferingTimeoutMs = 15_000L
-        const val AutoplayStartRetryMs = 2_000L
-        const val MaxStreamRetryCount = 2
-        const val MaxUnreachableRetryCount = 1
-        const val StreamRetryBaseDelayMs = 1_000L
-        const val SeekSettleTimeoutMs = 1_500L
-        const val SeekSettlePollMs = 50L
-        const val SeekRetryDelayMs = 250L
-        const val SeekSettleToleranceMs = 500L
-        const val NormalPositionSyncIntervalMs = 1_000L
-        const val FinePositionSyncIntervalMs = 250L
-        const val FinePositionSyncWindowMs = 12_000L
-        const val CrossfadeSteps = 24
-        const val CrossfadePrepareTimeoutMs = 5_000L
-        const val CrossfadeMinimumFadeMs = 500L
-        const val CodecTeardownSettleMs = 64L
-        const val CodecTeardownTimeoutMs = 200L
-        const val CodecTeardownPollMs = 25L
+        private const val PlaybackBufferingTimeoutMs = 15_000L
+        private const val AutoplayStartRetryMs = 2_000L
+        private const val MaxStreamRetryCount = 2
+        private const val MaxUnreachableRetryCount = 1
+        private const val StreamRetryBaseDelayMs = 1_000L
+        private const val SeekSettleTimeoutMs = 1_500L
+        private const val SeekSettlePollMs = 50L
+        private const val SeekRetryDelayMs = 250L
+        private const val SeekSettleToleranceMs = 500L
+        private const val NormalPositionSyncIntervalMs = 1_000L
+        private const val FinePositionSyncIntervalMs = 250L
+        private const val FinePositionSyncWindowMs = 12_000L
+        private const val CrossfadeSteps = 24
+        private const val CrossfadePrepareTimeoutMs = 12_000L
+        private const val CrossfadeMinimumFadeMs = 500L
+        private const val CodecTeardownSettleMs = 64L
+        private const val CodecTeardownTimeoutMs = 200L
+        private const val CodecTeardownPollMs = 25L
     }
 }
 
@@ -2174,7 +2242,9 @@ internal fun shouldAdoptPlatformPlayIntent(
     platformTrackId: String?,
     appTrackId: String?,
 ): Boolean {
-    return !appControllerMutationInProgress && platformTrackId == appTrackId
+    return !appControllerMutationInProgress &&
+        platformTrackId != null &&
+        platformTrackId == appTrackId
 }
 
 internal fun shouldCancelAndroidCrossfadeForControllerPause(

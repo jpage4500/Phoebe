@@ -92,7 +92,11 @@ jobs:
         if: matrix.os != 'windows'
         shell: bash
         run: |
-          smoke_dir="${HOME}/Downloads/phoebe-smoke"
+          if [[ "${RUNNER_OS}" == "macOS" ]]; then
+            smoke_dir="${RUNNER_TEMP}/phoebe-smoke"
+          else
+            smoke_dir="${HOME}/Downloads/phoebe-smoke"
+          fi
           mkdir -p "${smoke_dir}"
           cp composeApp/src/commonTest/resources/test-audio/wikimedia-example.mp3 "${smoke_dir}/wikimedia-example.mp3"
           cp composeApp/src/commonTest/resources/test-audio/wikimedia-example.ogg "${smoke_dir}/wikimedia-example.ogg"
@@ -132,7 +136,8 @@ jobs:
 
       - name: Install projectM build deps (macOS)
         if: matrix.os == 'macos'
-        run: brew install cmake glm
+        shell: bash
+        run: ./.github/scripts/ensure-macos-brew-deps.sh cmake glm
 
       - name: Build projectM (macOS)
         if: matrix.os == 'macos'
@@ -303,17 +308,17 @@ jobs:
   ios-package-playback-smoke:
     name: iOS package playback smoke
     if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'smoke')
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select Xcode 26
+      - name: Select Xcode 27
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: '26'
+          xcode-version: '27'
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -338,7 +343,8 @@ jobs:
         run: ./scripts/fetch-test-audio.sh
 
       - name: Install projectM build deps
-        run: brew install cmake glm
+        shell: bash
+        run: ./.github/scripts/ensure-macos-brew-deps.sh cmake glm ninja
 
       - name: Build projectM for iOS simulator
         run: ./scripts/build-projectm.sh ios-sim
@@ -348,17 +354,33 @@ jobs:
         run: |
           python3 - <<'PY' > "${RUNNER_TEMP}/ios-sim.env"
           import json
+          import re
           import subprocess
 
           devices = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
-          for runtime, runtime_devices in devices["devices"].items():
-              if "iOS" not in runtime:
+
+          def runtime_version(runtime_key: str):
+              m = re.search(r"iOS-(\d+)-(\d+)(?:-(\d+))?", runtime_key)
+              if not m:
+                  return (0, 0, 0)
+              return tuple(int(part) for part in m.groups(default="0"))
+
+          ios_runtimes = sorted(
+              ((runtime_version(rt), rt, devs) for rt, devs in devices["devices"].items() if "iOS" in rt),
+              key=lambda item: item[0],
+              reverse=True,
+          )
+          for version, runtime, runtime_devices in ios_runtimes:
+              iphones = [d for d in runtime_devices if d["name"].startswith("iPhone")]
+              if not iphones:
                   continue
-              for device in runtime_devices:
-                  if device["name"].startswith("iPhone"):
-                      print(f"SIM_UDID={device['udid']}")
-                      print(f"SIM_NAME={device['name']}")
-                      raise SystemExit(0)
+              # Prefer an already-booted simulator on the newest runtime if one exists.
+              chosen = next((d for d in iphones if d.get("state") == "Booted"), iphones[0])
+              was_booted = "true" if chosen.get("state") == "Booted" else "false"
+              print(f"SIM_UDID={chosen['udid']}")
+              print(f"SIM_NAME={chosen['name']}")
+              print(f"SIM_WAS_BOOTED={was_booted}")
+              raise SystemExit(0)
           raise SystemExit("No available iPhone simulator found")
           PY
           cat "${RUNNER_TEMP}/ios-sim.env" >> "${GITHUB_ENV}"
@@ -431,6 +453,11 @@ jobs:
           if-no-files-found: ignore
           path: |
             smoke-logs/**
+
+      - name: Shut down simulator booted by smoke test
+        if: always() && env.SIM_WAS_BOOTED == 'false' && env.SIM_UDID != ''
+        shell: bash
+        run: xcrun simctl shutdown "${SIM_UDID}" || true
 
   web-production-playback-smoke:
     name: Web production playback smoke

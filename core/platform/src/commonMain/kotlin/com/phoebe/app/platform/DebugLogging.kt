@@ -12,6 +12,12 @@ import kotlinx.coroutines.flow.StateFlow
 object DebugLogging {
     private const val StorageFile = "debug_logging"
 
+    /**
+     * App version as written to the log. Set by the app at startup, because the build info module
+     * changes every release and depending on it here would recompile most of the project.
+     */
+    var appVersion: String = "version=unknown"
+
     private val mutableEnabled = MutableStateFlow(false)
     val enabled: StateFlow<Boolean> = mutableEnabled
 
@@ -33,7 +39,7 @@ object DebugLogging {
     private fun logEnabled() {
         platformLog(
             "Phoebe",
-            "debug logging on: version=${PhoebeBuildInfo.versionName} code=${PhoebeBuildInfo.versionCode}",
+            "debug logging on: $appVersion",
         )
     }
 }
